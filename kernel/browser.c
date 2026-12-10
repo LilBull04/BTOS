@@ -56,8 +56,8 @@ static const char *home_html =
     "</ul>"
     "<h2>Bon à savoir</h2>"
     "<ul>"
-    "<li>Les sites sécurisés (https) fonctionnent grâce au chiffrement TLS 1.3 de BTOS. Le cadenas est orange : "
-    "la connexion est chiffrée, mais l'identité du site n'est pas encore vérifiée. N'entrez pas de mot de passe.</li>"
+    "<li>Les sites sécurisés (https) fonctionnent grâce au chiffrement TLS 1.3 de BTOS. Le cadenas vert indique que "
+    "la connexion est chiffrée et le certificat du site vérifié (sans contrôle de révocation).</li>"
     "<li>Pas encore d'images ni de JavaScript : le texte et les liens s'affichent. Les sites très dynamiques "
     "(YouTube, réseaux sociaux) restent donc presque vides.</li>"
     "<li>Raccourcis : molette ou flèches pour défiler, Retour arrière pour revenir en arrière.</li>"
@@ -589,6 +589,7 @@ static void load(window_t *w, const char *url_in) {
         wm_dirty(); wm_pump();
         uint32_t t0 = ticks;
         http_resp_t r;
+        b->secure = false;              /* pas de cadenas avant d'avoir vérifié */
         bool ok = http_get(host, port, path, https, &r);
         if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
         if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, https ? url : 0); strcpy(b->status, "Erreur"); break; }
@@ -630,8 +631,9 @@ static void load(window_t *w, const char *url_in) {
             } else set_html(b, (char *)r.body, r.len);
         }
         kfree(r.body);
-        if (https) snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - %s - certificat non vérifié",
-                            r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms, tls_info.cipher);
+        if (https) snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - %s - %s",
+                            r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms, tls_info.cipher,
+                            tls_info.cert_checked ? "certificat vérifié" : "certificat non vérifié");
         else snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - connexion non chiffrée", r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms);
         strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
         break;
@@ -708,8 +710,8 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     fill_round(s, a.x, a.y, a.w, a.h, 16, b->addr_focus ? RGBA(255, 255, 255, 245) : RGBA(255, 255, 255, 190));
     if (b->addr_focus) stroke_round(s, a.x, a.y, a.w, a.h, 16, ACC);
     if (starts(b->url, "https://") && b->secure && !b->addr_focus) {
-        /* cadenas orange : chiffré, mais certificat pas encore vérifié */
-        uint32_t lc = RGB(220, 140, 30);
+        /* cadenas vert : chiffré et certificat vérifié */
+        uint32_t lc = RGB(40, 160, 90);
         stroke_round(s, a.x + 13, a.y + 7, 10, 11, 5, lc); stroke_round(s, a.x + 14, a.y + 8, 8, 10, 4, lc);
         fill_round(s, a.x + 11, a.y + 13, 14, 11, 3, lc);
     } else fill_circle(s, a.x + 18, a.y + 16, 5, starts(b->addr, "btos:") ? ACC : RGBA(20, 24, 40, 90));

@@ -1,12 +1,14 @@
 /* BTOS — client TLS 1.3 écrit de zéro, d'après la RFC 8446.
  * Échange de clés X25519, suites TLS_AES_128_GCM_SHA256 et TLS_CHACHA20_POLY1305_SHA256.
  *
- * LIMITE IMPORTANTE : la chaîne de certificats n'est pas encore vérifiée (RSA/ECDSA + autorités
- * racines). La connexion est chiffrée et protégée contre l'écoute passive, mais l'identité du
- * serveur n'est pas garantie. Le navigateur l'indique à l'utilisateur. */
+ * Le certificat du serveur est vérifié (chaîne jusqu'à une autorité de confiance,
+ * nom du site, dates) ainsi que sa signature sur la poignée de main. La
+ * connexion est refusée sinon. Pas encore fait : la révocation.
+ */
 #include "tls.h"
 #include "net.h"
 #include "crypto.h"
+#include "x509.h"
 
 tls_info_t tls_info;
 
@@ -71,6 +73,7 @@ static int read_record(uint8_t **data, int *len, int timeout_ms) {
         *data = rec; *len = n;
         return rec[n];
     }
+    if (T.rx_enc && h[0] != 20) return -1;           /* en clair après le début du chiffrement */
     *data = rec; *len = n;
     return h[0];
 }
@@ -118,6 +121,98 @@ static void cert_subject(const uint8_t *c, int len) {
         }
 }
 
+/* ---------------------------------------------------------------- messages du serveur */
+/* ServerHello : renvoie false si le message est tronqué ou incohérent.
+ * « cle » reste nul si le serveur ne propose pas de clé X25519. */
+static bool lire_server_hello(const uint8_t *m, int ml, int *suite, int *ver, const uint8_t **cle) {
+    *ver = 0x0303; *cle = 0;
+    int p = 2 + 32;                                      /* version, aléa */
+    if (ml < p + 1) return false;
+    p += 1 + m[p];                                       /* identifiant de session */
+    if (ml < p + 5) return false;
+    *suite = (m[p] << 8) | m[p + 1]; p += 3;
+    int fin = p + 2 + ((m[p] << 8) | m[p + 1]); p += 2;
+    if (fin > ml) return false;
+    while (p + 4 <= fin) {
+        int et = (m[p] << 8) | m[p + 1], elen = (m[p + 2] << 8) | m[p + 3];
+        if (elen > fin - p - 4) return false;
+        if (et == 0x2b && elen >= 2) *ver = (m[p + 4] << 8) | m[p + 5];
+        if (et == 0x33 && elen >= 36 && m[p + 4] == 0 && m[p + 5] == 0x1d) *cle = m + p + 8;
+        p += 4 + elen;
+    }
+    return true;
+}
+
+/* ---------------------------------------------------------------- certificats */
+#define CHAINE_MAX 8
+static uint8_t message_certs[65536];    /* copie : les certificats y pointent */
+static cert_t chaine[CHAINE_MAX];
+static int nchaine;
+
+/* Message Certificate : contexte vide, puis une liste de (certificat, extensions). */
+static bool lire_chaine(const uint8_t *m, int ml) {
+    nchaine = 0;
+    if (ml < 4 || ml > (int)sizeof message_certs || m[0] != 0) return false;
+    memcpy(message_certs, m, ml);
+    const uint8_t *c = message_certs;
+    int total = (c[1] << 16) | (c[2] << 8) | c[3];
+    if (total != ml - 4) return false;
+    for (int p = 4; p < ml;) {
+        if (ml - p < 3) return false;
+        int cl = (c[p] << 16) | (c[p + 1] << 8) | c[p + 2];
+        p += 3;
+        if (cl < 1 || cl > ml - p) return false;
+        if (nchaine < CHAINE_MAX) {
+            if (x509_lire(c + p, cl, &chaine[nchaine])) {
+                if (!nchaine) cert_subject(c + p, cl);
+                nchaine++;
+            } else if (!nchaine) return false;       /* le premier doit être lisible */
+        }
+        p += cl;
+        if (ml - p < 2) return false;
+        int el = (c[p] << 8) | c[p + 1];
+        p += 2;
+        if (el > ml - p) return false;
+        p += el;
+    }
+    return nchaine > 0;
+}
+
+/* Message CertificateVerify : le serveur prouve qu'il détient la clé privée. */
+static bool verifier_preuve(const uint8_t *m, int ml, const uint8_t empreinte[32]) {
+    static const char contexte[] = "TLS 1.3, server CertificateVerify";
+    uint8_t signe[64 + sizeof contexte + 32], h[64];
+    if (ml < 4 || ((m[2] << 8) | m[3]) != ml - 4) return false;
+    memset(signe, 0x20, 64);
+    memcpy(signe + 64, contexte, sizeof contexte);             /* avec le zéro final */
+    memcpy(signe + 64 + sizeof contexte, empreinte, 32);
+    int algo = (m[0] << 8) | m[1];
+    const cle_t *cle = &chaine[0].cle;
+    const uint8_t *sig = m + 4;
+    int siglen = ml - 4, n;
+    if (algo == 0x0403 && cle->type == CLE_P256) {
+        n = hacher(H_SHA256, signe, sizeof signe, h);
+        return ecdsa_verifier(cle, h, n, sig, siglen);
+    }
+    if (algo == 0x0503 && cle->type == CLE_P384) {
+        n = hacher(H_SHA384, signe, sizeof signe, h);
+        return ecdsa_verifier(cle, h, n, sig, siglen);
+    }
+    if (algo >= 0x0804 && algo <= 0x0806 && cle->type == CLE_RSA) {
+        int alg = H_SHA256 + (algo - 0x0804);
+        hacher(alg, signe, sizeof signe, h);
+        return rsa_pss(cle, alg, h, sig, siglen);
+    }
+    return false;
+}
+
+static uint64_t maintenant(void) {
+    rtc_time_t t;
+    rtc_read(&t);
+    return t.year * 10000000000ull + t.month * 100000000ull + t.day * 1000000ull
+         + t.hour * 10000u + t.min * 100u + t.sec;
+}
+
 /* ---------------------------------------------------------------- poignée de main */
 #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return false; } while (0)
 
@@ -147,7 +242,7 @@ bool tls_handshake(const char *host, char *err, int errlen) {
     }
     static const uint8_t groups[] = { 0x00, 0x0a, 0, 4, 0, 2, 0x00, 0x1d };
     memcpy(ch + n, groups, sizeof groups); n += sizeof groups;
-    static const uint8_t sigalgs[] = { 0x00, 0x0d, 0, 20, 0, 18, 4,3, 8,4, 4,1, 5,3, 8,5, 5,1, 8,6, 6,1, 2,1 };
+    static const uint8_t sigalgs[] = { 0x00, 0x0d, 0, 18, 0, 16, 4,3, 8,4, 4,1, 5,3, 8,5, 5,1, 8,6, 6,1 };
     memcpy(ch + n, sigalgs, sizeof sigalgs); n += sizeof sigalgs;
     static const uint8_t versions[] = { 0x00, 0x2b, 0, 3, 2, 3, 4 };
     memcpy(ch + n, versions, sizeof versions); n += sizeof versions;
@@ -167,7 +262,8 @@ bool tls_handshake(const char *host, char *err, int errlen) {
     /* ----- lecture des messages de la poignée de main ----- */
     static uint8_t hs[65536]; int hs_len = 0;
     uint8_t hs_secret[32], c_hs[32], s_hs[32], shared[32];
-    bool got_sh = false;
+    bool got_sh = false, preuve = false;
+    nchaine = 0;
     for (;;) {
         uint8_t *d; int len;
         int type = read_record(&d, &len, 10000);
@@ -189,17 +285,9 @@ bool tls_handshake(const char *host, char *err, int errlen) {
                 if (mt != 2) FAIL("Réponse inattendue du serveur.");
                 static const uint8_t hrr[32] = { 0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
                                                  0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C };
-                if (!memcmp(m + 2, hrr, 32)) FAIL("Le serveur demande un autre type d'échange de clés (pas encore pris en charge).");
-                int p = 2 + 32; p += 1 + m[p];
-                int suite = (m[p] << 8) | m[p + 1]; p += 3;
-                int el = (m[p] << 8) | m[p + 1]; p += 2;
-                int ver = 0x0303; const uint8_t *key = 0;
-                for (int e = p; e + 4 <= p + el;) {
-                    int et = (m[e] << 8) | m[e + 1], elen = (m[e + 2] << 8) | m[e + 3];
-                    if (et == 0x2b) ver = (m[e + 4] << 8) | m[e + 5];
-                    if (et == 0x33 && elen >= 36 && m[e + 4] == 0 && m[e + 5] == 0x1d) key = m + e + 8;
-                    e += 4 + elen;
-                }
+                if (ml >= 34 && !memcmp(m + 2, hrr, 32)) FAIL("Le serveur demande un autre type d'échange de clés (pas encore pris en charge).");
+                int suite, ver; const uint8_t *key;
+                if (!lire_server_hello(m, ml, &suite, &ver, &key)) FAIL("Réponse du serveur mal formée.");
                 if (ver != 0x0304) FAIL("Ce site utilise une ancienne version du chiffrement (TLS 1.2), pas encore prise en charge.");
                 if (!key) FAIL("Échange de clés X25519 refusé par le serveur.");
                 if (suite == 0x1301) { T.suite = AEAD_AES128_GCM; strcpy(tls_info.cipher, "TLS 1.3, AES-128-GCM"); }
@@ -224,12 +312,20 @@ bool tls_handshake(const char *host, char *err, int errlen) {
                 continue;
             }
 
-            if (mt == 11 && ml > 10) {                        /* Certificate : on lit le nom du site */
-                int p = 1 + m[0] + 3;
-                int cl = (m[p] << 16) | (m[p + 1] << 8) | m[p + 2];
-                if (p + 3 + cl <= ml) cert_subject(m + p + 3, cl);
+            if (mt == 11) {                                   /* Certificate */
+                if (nchaine || !lire_chaine(m, ml)) FAIL("Certificat du serveur illisible.");
+            }
+            if (mt == 15) {                                   /* CertificateVerify */
+                uint8_t h[32];
+                transcript_hash(h);                           /* jusqu'au certificat inclus */
+                if (!nchaine || preuve || !verifier_preuve(m, ml, h))
+                    FAIL("Connexion refusée : le serveur ne prouve pas son identité.");
+                const char *raison = x509_verifier(chaine, nchaine, host, maintenant());
+                if (raison) FAIL("Connexion refusée : %s.", raison);
+                preuve = true;
             }
             if (mt == 20) {                                   /* Finished du serveur */
+                if (!preuve) FAIL("Connexion refusée : certificat absent ou non vérifié.");
                 uint8_t fk[32], expect[32], h[32];
                 hkdf_expand_label(s_hs, "finished", 0, 0, fk, 32);
                 transcript_hash(h);
@@ -258,7 +354,7 @@ bool tls_handshake(const char *host, char *err, int errlen) {
 
                 set_keys(&T.tx, T.tx_iv, c_ap); T.tx_seq = 0;
                 set_keys(&T.rx, T.rx_iv, s_ap); T.rx_seq = 0;
-                tls_info.active = true;
+                tls_info.active = tls_info.cert_checked = true;
                 kprintf("TLS : %s avec %s (%s)\n", tls_info.cipher, host, tls_info.subject);
                 return true;
             }
@@ -275,6 +371,7 @@ bool tls_write(const void *data, int len) { return send_record(23, data, len); }
 int tls_read_all(uint8_t **out, int max, int timeout_ms) {
     int cap = 65536, len = 0;
     uint8_t *buf = kmalloc(cap + 1);
+    if (!buf) { *out = 0; return 0; }
     for (;;) {
         uint8_t *d; int n;
         int type = read_record(&d, &n, timeout_ms);
@@ -286,6 +383,7 @@ int tls_read_all(uint8_t **out, int max, int timeout_ms) {
             if (cap >= max) break;
             int nc = cap * 2; while (nc < len + n) nc *= 2;
             uint8_t *nb = kmalloc(nc + 1);
+            if (!nb) break;                                 /* on garde ce qui est déjà reçu */
             memcpy(nb, buf, len); kfree(buf);
             buf = nb; cap = nc;
         }
