@@ -14,10 +14,14 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 - [x] Navigateur web (HTML, liens, historique, molette), commandes `reseau` et `ping`
 - [x] Curseur fluide, molette de souris
 
+## v0.3 « Cristal » — fait
+- [x] TLS 1.3 écrit de zéro (X25519, AES-128-GCM, ChaCha20-Poly1305) : les sites https s'ouvrent
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|
-| TLS 1.3 (HTTPS) : SHA-256, AES-GCM ou ChaCha20, X25519, vérification des certificats | | indispensable pour YouTube, Google, etc. |
+| Vérification des certificats (X.509, RSA, ECDSA P-256, autorités racines) | | pour garantir l'identité des sites |
+| TLS 1.2 (anciens serveurs) et compression gzip | | |
 | Images dans le navigateur (PNG, JPEG, GIF) | | |
 | CSS de base (couleurs, marges, tailles) | | |
 | Moteur JavaScript | | énorme chantier, nécessaire pour la plupart des sites |
