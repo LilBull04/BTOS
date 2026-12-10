@@ -16,6 +16,9 @@ void gfx_init(multiboot_info_t *mb);
 void gfx_present(void);           /* copie le tampon vers l'écran réel */
 void gfx_present_rect(int x, int y, int w, int h);
 void gfx_fb_plot(int x, int y, uint32_t c);
+/* changement de résolution (carte « BGA » de QEMU / Bochs / VirtualBox) ; faux si impossible */
+bool gfx_can_set_mode(void);
+bool gfx_set_mode(int w, int h);
 
 surface_t *surface_new(int w, int h);
 void surface_free(surface_t *s);
