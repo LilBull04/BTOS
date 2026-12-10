@@ -74,7 +74,7 @@ found:
 }
 
 static void eth_send_raw(const uint8_t *frame, int len) {
-    if (!io) return;
+    if (!io || net.avion) return;
     if (len < 60) len = 60;
     /* attend que le descripteur soit libre */
     for (int i = 0; i < 100000 && !(inl(io + 0x10 + tx_cur * 4) & (1 << 13)) && inl(io + 0x10 + tx_cur * 4); i++) {}
@@ -527,6 +527,7 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
+    if (net.avion) { strcpy(r->error, "Mode avion activé."); return false; }
     if (!net.configured) { strcpy(r->error, "Pas de connexion réseau."); return false; }
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }
