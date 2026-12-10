@@ -1,4 +1,5 @@
 /* BTOS — fonction principale du noyau */
+#include "disk.h"
 #include "wm.h"
 #include "vfs.h"
 #include "net.h"
@@ -27,6 +28,7 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     kprintf("Memoire : %u Mo disponibles\n", heap_total() >> 20);
 
     if (initrd) vfs_init(initrd, initrd_len);
+    storage_init(initrd, initrd_len);           /* C:\ enregistré sur disque si BTOS y est installé */
     gfx_init(mb);
 
     timer_init();

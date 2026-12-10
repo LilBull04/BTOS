@@ -34,8 +34,16 @@ build/rootfs/Programmes/fenetre.exe: programmes/fenetre.c | build
 	@mkdir -p $(dir $@)
 	$(WINCC) $(WINFLAGS) -mwindows $< -o $@ -lkernel32 -luser32
 
-build/initrd.tar: $(EXES) $(shell find rootfs -type f)
+# chargeur de démarrage pour l'installation sur disque (boot/mbr.asm, boot/etape2.asm)
+build/rootfs/Systeme/demarrage/%.bin: boot/%.asm
+	@mkdir -p $(dir $@)
+	nasm -f bin $< -o $@
+
+BOOTBIN = build/rootfs/Systeme/demarrage/mbr.bin build/rootfs/Systeme/demarrage/etape2.bin
+
+build/initrd.tar: $(EXES) $(BOOTBIN) build/kernel.elf $(shell find rootfs -type f)
 	cp -r rootfs/. build/rootfs/
+	cp build/kernel.elf build/rootfs/Systeme/noyau.elf
 	cd build/rootfs && tar --format=ustar -cf ../initrd.tar *
 
 build/btos.iso: build/kernel.elf build/initrd.tar boot/grub.cfg

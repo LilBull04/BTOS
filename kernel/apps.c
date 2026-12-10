@@ -1,4 +1,5 @@
 /* BTOS — applications intégrées : Terminal, Fichiers, Bloc-notes, À propos */
+#include "disk.h"
 #include "wm.h"
 #include "vfs.h"
 #include "pe.h"
@@ -6,7 +7,7 @@
 #include "js.h"
 #include "jsrun.h"
 
-#define VERSION "0.10 « Style »"
+#define VERSION "0.11 « Racines »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -184,7 +185,8 @@ static void cmd_help(window_t *w) {
         "  cat <fichier>     affiche un fichier texte (alias : type)\n"
         "  ouvrir <fichier>  ouvre un fichier ou un dossier dans son application\n"
         "  <programme.exe>   lance un programme Windows\n"
-        "  echo <texte>      affiche un texte\n"
+        "  echo <texte> [> fichier]  affiche un texte, ou l'écrit dans un fichier\n"
+        "  md <dossier>      crée un dossier ; del <nom> supprime\n"
         "  heure             affiche la date et l'heure\n"
         "  mem               mémoire utilisée\n"
         "  reseau            état de la connexion (alias : ipconfig)\n"
@@ -198,6 +200,7 @@ static void cmd_help(window_t *w) {
         "  ecran [LxH]       taille de l'écran (ex : ecran 1280x720)\n"
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
+        "  disque            où est enregistré C:\\ ; « disque installer » ouvre l'installateur\n"
         "  redemarrer, eteindre\n");
 }
 
@@ -234,7 +237,28 @@ static void term_exec(window_t *w, char *line) {
     if (!stricmp(line, "aide") || !stricmp(line, "help") || !strcmp(line, "?")) cmd_help(w);
     else if (!stricmp(line, "effacer") || !stricmp(line, "cls") || !stricmp(line, "clear")) { t->n = 0; term_newline(t); }
     else if (!stricmp(line, "ver")) tprintf(w, "BTOS version %s — noyau 32 bits écrit de zéro.\n", VERSION);
-    else if (!stricmp(line, "echo")) tprintf(w, "%s\n", arg);
+    else if (!stricmp(line, "echo")) {
+        char *gt = arg; while (*gt && *gt != '>') gt++;    /* echo texte > fichier */
+        if (!*gt) gt = 0;
+        if (!gt) tprintf(w, "%s\n", arg);
+        else {
+            char *e = gt; while (e > arg && e[-1] == ' ') e--;
+            *e = 0; gt++; while (*gt == ' ') gt++;
+            path_resolve(t->cwd, gt, path, sizeof path);
+            char txt[300]; int n = snprintf(txt, sizeof txt, "%s\n", arg);
+            if (!*gt || !vfs_write(path, txt, n)) tprintf(w, "Impossible d'écrire %s\n", gt);
+        }
+    }
+    else if (!stricmp(line, "md") || !stricmp(line, "mkdir")) {
+        path_resolve(t->cwd, arg, path, sizeof path);
+        if (!*arg || !vfs_mkdir(path)) tprintf(w, "Impossible de créer %s\n", arg);
+    }
+    else if (!stricmp(line, "del") || !stricmp(line, "rm")) {
+        path_resolve(t->cwd, arg, path, sizeof path);
+        if (!*arg || !strnicmp(path, "/Systeme", 8)) tprintf(w, "Refusé : %s\n", arg);
+        else if (!wm_confirm("Supprimer", "Supprimer définitivement ce fichier ou ce dossier ?")) tprintf(w, "Annulé.\n");
+        else if (!vfs_remove(path)) tprintf(w, "Introuvable : %s\n", arg);
+    }
     else if (!stricmp(line, "mem")) tprintf(w, "Mémoire : %u Ko utilisés sur %u Ko\n", heap_used() / 1024, heap_total() / 1024);
     else if (!stricmp(line, "heure") || !stricmp(line, "date")) {
         rtc_time_t r; rtc_read(&r);
@@ -353,6 +377,12 @@ static void term_exec(window_t *w, char *line) {
             t->cur = 8; tprintf(w, "Tapez du JavaScript, par exemple : [1,2,3].map(x => x * 2)\nTapez .quitter pour revenir au terminal.\n");
             t->cur = 7;
         }
+    }
+    else if (!stricmp(line, "disque") && !stricmp(arg, "installer")) app_installer();
+    else if (!stricmp(line, "disque")) {
+        tprintf(w, "%s\n", storage_info());
+        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048));
+        if (!disk_count()) tprintf(w, "  aucun disque ATA (IDE) détecté\n");
     }
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();

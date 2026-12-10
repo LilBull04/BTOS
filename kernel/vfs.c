@@ -3,6 +3,9 @@
 
 static vfs_file_t files[VFS_MAX];
 static int nfiles;
+static const vfs_store_t *store;
+
+void vfs_set_store(const vfs_store_t *s) { store = s; }
 
 static uint32_t octal(const char *s, int n) {
     uint32_t v = 0;
@@ -54,6 +57,7 @@ vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size) {
     buf[size] = 0;
     f->data = buf;
     f->size = size;
+    if (store && !store->write(path, data, size)) kprintf("VFS : %s non enregistre sur le disque\n", path);
     return f;
 }
 
@@ -82,6 +86,7 @@ int vfs_remove(const char *path) {
             nfiles--; removed++;
         } else i++;
     }
+    if (removed && store) store->remove(path);
     return removed;
 }
 
@@ -101,5 +106,6 @@ bool vfs_mkdir(const char *path) {
             if (!save) break;
         }
     }
+    if (store) store->mkdir(path);
     return true;
 }

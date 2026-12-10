@@ -188,6 +188,13 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         fill_round(s, x + u * 34 / 100, y + u * 73 / 100, u * 32 / 100, u * 6 / 100 + 1, 2, RGBA(255, 255, 255, 235));
         break;
     }
+    case ICON_DISK: {                       /* disque dur : boîtier gris + voyant bleu */
+        icon_base(s, x, y, sz, RGB(150, 160, 180), RGB(80, 90, 112));
+        fill_round(s, x + u * 18 / 100, y + u * 30 / 100, u * 64 / 100, u * 40 / 100, u / 12 + 1, RGBA(255, 255, 255, 235));
+        fill_rect(s, x + u * 26 / 100, y + u * 52 / 100, u * 30 / 100, u * 4 / 100 + 1, RGB(150, 160, 180));
+        fill_round(s, x + u * 64 / 100, y + u * 49 / 100, u * 9 / 100 + 1, u * 9 / 100 + 1, u * 5 / 100 + 1, RGB(80, 120, 255));
+        break;
+    }
     case ICON_YOUTUBE: {                    /* rectangle rouge arrondi + triangle « lecture » */
         icon_base(s, x, y, sz, RGB(255, 72, 72), RGB(200, 0, 0));
         int cx = x + u * 54 / 100, cy = y + u / 2, h = u * 34 / 100;
@@ -401,6 +408,7 @@ static const launcher_t menu_items[] = {
     { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "Chrome distant (écran du PC)", ICON_REMOTE, "app:remote" },
     { "Taille de l'écran", ICON_SCREEN, "app:screen" },
+    { "Installer BTOS sur le disque", ICON_DISK, "app:installer" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -408,7 +416,7 @@ static const launcher_t menu_items[] = {
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
     { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 11
+#define NMENU 12
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -418,6 +426,7 @@ static void launch(const char *t) {
     else if (!strcmp(t, "app:browser")) app_browser(0);
     else if (!strcmp(t, "app:youtube")) app_youtube();
     else if (!strcmp(t, "app:screen")) app_screen();
+    else if (!strcmp(t, "app:installer")) app_installer();
     else if (!strcmp(t, "app:remote")) app_remote(0);
     else if (!strcmp(t, "app:ai")) app_ai();
     else open_path(t, 0);

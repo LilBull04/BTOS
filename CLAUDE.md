@@ -20,7 +20,14 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
 - Fenêtres : `window_t` avec des fonctions `paint`, `key`, `mouse`. Une app = une fonction `app_xxx()` dans apps.c.
-- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Écriture en RAM seulement.
+- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Si BTOS est installé sur un disque ATA
+  (install.c), les fichiers de la partition FAT32 sont chargés par-dessus au démarrage et chaque `vfs_write`,
+  `vfs_remove`, `vfs_mkdir` est aussi écrit sur le disque (`vfs_set_store`). `\Systeme` vient toujours de l'archive.
+- Disque : ata.c (PIO, sans IRQ), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat).
+  Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le
+  noyau ELF et l'initrd, mode VESA, infos Multiboot), noyau au secteur 64, partition FAT32 à partir du secteur 8192.
+  BIOS (Legacy) seulement, pas d'UEFI ni d'AHCI pour l'instant. Le noyau et le chargeur sont copiés dans l'initrd
+  (`\Systeme\noyau.elf`, `\Systeme\demarrage\`) par le Makefile pour que l'installateur les trouve.
 - .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
   **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.
   Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
