@@ -30,6 +30,9 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 - [x] Plusieurs connexions TCP simultanées
 - [x] Écran distant (client VNC) : vrai Chrome / vrai YouTube affiché dans BTOS
 
+## v0.7 « Esprit » — fait
+- [x] Assistant IA local (Ollama sur le PC) : fenêtre de discussion + commande `ia`
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|

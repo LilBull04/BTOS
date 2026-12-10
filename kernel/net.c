@@ -570,7 +570,14 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
     return false;
 }
 
+static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
+    int prev = tcp_use(0);                       /* le navigateur utilise toujours la connexion 0 */
+    bool ok = http_get_slot(host, port, path, https, r);
+    tcp_use(prev);
+    return ok;
+}
+static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
     if (!net.configured) { strcpy(r->error, "Pas de connexion réseau."); return false; }

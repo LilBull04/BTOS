@@ -6,7 +6,7 @@ de **vrais programmes Windows (.exe)**.
 
 ![Terminal lançant un .exe Windows](docs/captures/terminal-exe.png)
 
-## Ce qui marche déjà (v0.6 « Fenêtre »)
+## Ce qui marche déjà (v0.7 « Esprit »)
 
 - **Noyau x86 32 bits** démarré par GRUB (Multiboot) : GDT, interruptions, minuterie, horloge.
 - **Pilotes** : clavier AZERTY (accents, touches mortes ^ et ¨) et QWERTY, souris PS/2, écran graphique 1024×768.
@@ -15,6 +15,7 @@ de **vrais programmes Windows (.exe)**.
 - **Réseau maison** : pilote de carte Realtek RTL8139, pile TCP/IP écrite de zéro (Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.1). Commandes `reseau` et `ping` (latence à la milliseconde, utile pour les jeux en ligne).
 - **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Les sites https s'ouvrent (cadenas orange : chiffré, certificat pas encore vérifié).
 - **Moteur JavaScript écrit de zéro** : variables, fonctions et fermetures, objets, tableaux, classes et héritage, déstructuration, gabarits, exceptions, JSON, Math… Il donne les mêmes résultats que Node.js sur nos tests (`tests/js/`). Console dans le Terminal (`js`) et scripts des pages web (`document.write`, `getElementById`, `alert`).
+- **Assistant IA local** : fenêtre de discussion (bulles, réponses en direct, historique, choix du modèle) et commande `ia` dans le Terminal. L'IA tourne sur le PC avec Ollama ; rien ne part sur Internet. Voir « L'assistant IA » plus bas.
 - **Écran distant (vrai YouTube)** : client VNC écrit de zéro. BTOS affiche en direct l'écran d'un vrai Chrome lancé sur le PC hôte et lui envoie souris, molette et clavier. C'est Chrome (sur le PC) qui affiche YouTube : BTOS montre son écran. Voir « Le vrai YouTube » plus bas.
 - **YouTube version BTOS** : le moteur JavaScript de BTOS exécute les données que YouTube place dans ses pages (`ytInitialData`), puis le script `/Systeme/youtube.js` construit la page : recherche (tapez `yt` suivi de mots-clés), miniatures, titres, chaînes, vues, page vidéo avec description et suggestions. La lecture des vidéos demandera un décodeur vidéo.
 - **Images JPEG** décodées par BTOS et affichées dans les pages (coins arrondis, cliquables).
@@ -36,6 +37,17 @@ de **vrais programmes Windows (.exe)**.
 - **Jeux en ligne** : les jeux Windows ont besoin de DirectX/OpenGL, de pilotes de carte graphique et de
   centaines de fonctions Win32 qui n'existent pas encore. Le réseau et la mesure de latence sont la première brique.
 - Carte réseau prise en charge : Realtek RTL8139 (proposée par QEMU). Les cartes Intel (e1000, utilisée par VirtualBox) et les cartes récentes viendront ensuite.
+
+## L'assistant IA (local)
+
+```bash
+sh tools/ia-locale.sh            # installe Ollama si besoin, télécharge le modèle llama3.2:3b et le démarre
+sh tools/ia-locale.sh mistral    # (variante : un autre modèle, ici Mistral, très bon en français)
+make run
+```
+
+Dans BTOS : double-clic sur **Assistant IA** (ou `ia ta question` dans le Terminal). Clique sur « Modèle » pour
+changer de modèle installé. L'IA tourne sur le processeur/la carte graphique du PC, pas dans BTOS.
 
 ## Le vrai YouTube dans BTOS (Écran distant)
 
@@ -60,7 +72,7 @@ Sous Linux, WSL (Windows) ou macOS avec les outils suivants :
 sudo apt install build-essential nasm grub-pc-bin grub-common xorriso mtools qemu-system-x86 gcc-mingw-w64-i686
 
 make        # produit build/btos.iso
-make run    # lance l'ISO dans QEMU (512 Mo de mémoire, réseau)
+make run    # lance l'ISO dans QEMU (1 Go de mémoire, réseau)
 ```
 
 L'ISO peut aussi être démarrée dans VirtualBox / VMware (type « Other 32-bit », 256 Mo de RAM)
@@ -88,6 +100,7 @@ kernel/       le noyau (C + assembleur)
   jsrun.c     exécution de JavaScript sur sa propre pile
   jpeg.c      décodeur d'images JPEG
   vnc.c       écran distant (protocole VNC/RFB)
+  ai.c        assistant IA (client Ollama, fenêtre de discussion)
 programmes/   sources des .exe de démonstration
 rootfs/       fichiers copiés dans le disque virtuel (C:\)
 tools/        outils de construction (génération des polices)

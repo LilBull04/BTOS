@@ -178,6 +178,14 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         for (int k = 0; k <= u * 12 / 100; k++) fill_rect(s, cx - u * 5 / 100, cy + u * 12 / 100 - k, k * 2 / 3 + 1, 1, RGB(210, 50, 80));
         break;
     }
+    case ICON_AI: {                         /* bulle de discussion avec une étincelle */
+        icon_base(s, x, y, sz, RGB(120, 230, 200), RGB(40, 150, 200));
+        fill_round(s, x + u * 16 / 100, y + u * 20 / 100, u * 68 / 100, u * 48 / 100, u / 7 + 1, RGBA(255, 255, 255, 240));
+        for (int k = 0; k < u * 14 / 100; k++) fill_rect(s, x + u * 26 / 100, y + u * 66 / 100 + k, u * 14 / 100 - k, 1, RGBA(255, 255, 255, 240));
+        int cx = x + u / 2, cy = y + u * 44 / 100, r = u * 13 / 100;
+        for (int k = -r; k <= r; k++) { int ww = (r - (k < 0 ? -k : k)) / 3 + 1; fill_rect(s, cx - ww, cy + k, ww * 2 + 1, 1, RGB(40, 150, 200)); fill_rect(s, cx + k, cy - ww, 1, ww * 2 + 1, RGB(40, 150, 200)); }
+        break;
+    }
     case ICON_PRISM: {
         /* logo : prisme triangulaire qui décompose la lumière */
         int cx = x + u / 2, top = y + u * 14 / 100, base = y + u * 82 / 100;
@@ -320,21 +328,23 @@ static const launcher_t desk_items[] = {
     { "Fichiers", ICON_FILES, "app:files" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
     { "Chrome distant", ICON_REMOTE, "app:remote" },
+    { "Assistant IA", ICON_AI, "app:ai" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
-    { "Fenetre.exe", ICON_EXE, "/Programmes/fenetre.exe" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" },
 };
 #define NDESK (int)(sizeof desk_items / sizeof *desk_items)
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "Assistant IA", ICON_AI, "app:ai" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
-#define NPIN 5
+#define NPIN 6
 static const launcher_t menu_items[] = {
+    { "Assistant IA (local)", ICON_AI, "app:ai" },
     { "Navigateur web", ICON_BROWSER, "app:browser" },
     { "Écran distant (vrai YouTube)", ICON_REMOTE, "app:remote" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
@@ -344,7 +354,7 @@ static const launcher_t menu_items[] = {
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
     { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 8
+#define NMENU 9
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -353,6 +363,7 @@ static void launch(const char *t) {
     else if (!strcmp(t, "app:about")) app_about();
     else if (!strcmp(t, "app:browser")) app_browser(0);
     else if (!strcmp(t, "app:remote")) app_remote(0);
+    else if (!strcmp(t, "app:ai")) app_ai();
     else open_path(t, 0);
 }
 
@@ -388,7 +399,7 @@ static rect_t dock_item(int i) {
 
 static rect_t menu_rect(void) {
     rect_t d = dock_rect();
-    return (rect_t){ d.x, d.y - 12 - 522, 320, 522 };
+    return (rect_t){ d.x, d.y - 12 - 568, 320, 568 };
 }
 static rect_t menu_item(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12, m.y + 88 + i * 46, m.w - 24, 42 }; }
 static rect_t menu_power(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12 + i * 150, m.y + m.h - 54, 144, 40 }; }
