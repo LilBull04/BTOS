@@ -1,0 +1,14 @@
+Bienvenue dans BTOS !
+
+BTOS est un système d'exploitation écrit entièrement de zéro :
+il ne repose ni sur Linux, ni sur Windows.
+
+Ce que vous pouvez essayer :
+- Double-cliquer sur les icônes du bureau.
+- Ouvrir le menu avec le bouton prisme en bas (ou la touche Windows).
+- Lancer Bonjour.exe : un vrai programme Windows qui tourne ici.
+- Taper « aide » dans le Terminal.
+- Modifier ce texte et cliquer sur « Enregistrer ».
+
+Les fichiers enregistrés restent en mémoire jusqu'au redémarrage
+(le pilote de disque arrivera dans une prochaine version).
