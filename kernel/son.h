@@ -9,3 +9,8 @@ uint32_t snd_push(const int16_t *pcm, uint32_t trames);    /* ne bloque pas ; re
 uint32_t snd_queued_frames(void);                          /* trames en attente, pas encore jouées */
 uint32_t snd_played_frames(void);                          /* trames jouées depuis snd_set_rate / snd_stop */
 void     snd_stop(void);                                   /* coupe la lecture et vide la file */
+
+/* réglages (panneau) : ne touchent pas à la lecture en cours */
+int      snd_present(void);
+int      snd_volume(void);                                 /* 0 à 100 */
+void     snd_set_volume(int pourcent);                     /* 0 : coupé */

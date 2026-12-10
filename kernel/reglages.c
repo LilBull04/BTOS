@@ -4,13 +4,14 @@
 #include "reglages.h"
 #include "wm.h"
 #include "net.h"
+#include "son.h"
 #include "logo.h"
 
 #define LARGEUR 344
 #define HAUTEUR 392
 #define LUM_MIN 30
 
-static bool ouvert, verrou, sombre = true, nuit, regle_lum;
+static bool ouvert, verrou, sombre = true, nuit, regle_lum, regle_son;
 static int luminosite = 100;            /* en % */
 
 /* ------------------------------------------------------------- géométrie */
@@ -119,7 +120,7 @@ static void dessiner_pastille(surface_t *s, surface_t *flou) {
     verre(s, flou, p, 15, RGBA(20, 16, 40, 90));
     uint32_t c = RGB(255, 255, 255), eteint = RGBA(255, 255, 255, 90);
     icone(s, net.avion ? I_AVION : I_RESEAU, p.x + 22, p.y + 15, net.configured || net.avion ? c : eteint);
-    haut_parleur(s, p.x + 48, p.y + 15, eteint);
+    haut_parleur(s, p.x + 48, p.y + 15, snd_present() && snd_volume() ? c : eteint);
     marche_arret(s, p.x + 76, p.y + 16, c);
 }
 
@@ -157,12 +158,18 @@ static void dessiner_panneau(surface_t *s, surface_t *flou) {
         if (i == 3) marche_arret(s, x, y, c);
     }
 
-    /* son : pas encore de pilote audio */
+    /* son */
     rect_t b = barre_son();
     uint32_t pale = (encre() & 0xFFFFFF) | 0x60000000u;
     fill_round(s, b.x, b.y, b.w, b.h, 26, voile());
-    haut_parleur(s, b.x + 28, b.y + 28, pale);
-    draw_text(s, font_ui, b.x + 52, b.y + (b.h - font_ui->height) / 2, "Son : pas encore de pilote", pale);
+    haut_parleur(s, b.x + 28, b.y + 28, snd_present() ? encre() : pale);
+    if (snd_present()) {
+        int large = b.w - 72, plein = large * snd_volume() / 100;
+        fill_round(s, b.x + 52, b.y + 24, large, 8, 4, RGBA(255, 255, 255, 60));
+        if (plein) fill_round(s, b.x + 52, b.y + 24, plein < 8 ? 8 : plein, 8, 4, ACTIF);
+    } else {
+        draw_text(s, font_ui, b.x + 52, b.y + (b.h - font_ui->height) / 2, "Son : aucune carte", pale);
+    }
 
     /* luminosité */
     b = barre_lum();
@@ -216,6 +223,11 @@ void reglages_filtre(surface_t *s) {
 }
 
 /* ------------------------------------------------------------- événements */
+static void choisir_volume(int x) {
+    rect_t b = barre_son();
+    snd_set_volume((x - (b.x + 52)) * 100 / (b.w - 72));
+}
+
 static void choisir_luminosite(int x) {
     rect_t b = barre_lum();
     int v = LUM_MIN + (x - (b.x + 52)) * (100 - LUM_MIN) / (b.w - 72);
@@ -232,7 +244,10 @@ bool reglages_clic(int x, int y) {
     if (dans(rond(1), x, y)) { ouvert = false; app_about(); }
     if (dans(rond(2), x, y)) { ouvert = false; verrou = true; }
     if (dans(rond(3), x, y)) { ouvert = false; power_off(); }
-    if (dans(barre_son(), x, y)) wm_notify("Le son n'est pas encore géré par BTOS.");
+    if (dans(barre_son(), x, y)) {
+        if (snd_present()) { regle_son = true; choisir_volume(x); }
+        else wm_notify("Aucune carte son détectée.");
+    }
     if (dans(barre_lum(), x, y)) { regle_lum = true; choisir_luminosite(x); }
     if (dans(tuile(0), x, y)) wm_notify(net.up ? net.card : "Aucune carte réseau détectée.");
     if (dans(tuile(1), x, y)) wm_notify("Le Bluetooth n'est pas géré par BTOS.");
@@ -245,13 +260,18 @@ bool reglages_clic(int x, int y) {
 
 bool reglages_glisser(int x, int y) {
     (void)y;
+    if (regle_son) {
+        int ancien = snd_volume();
+        choisir_volume(x);
+        return snd_volume() != ancien;
+    }
     if (!regle_lum) return false;
     int avant = luminosite;
     choisir_luminosite(x);
     return luminosite != avant;
 }
 
-void reglages_relacher(void) { regle_lum = false; }
+void reglages_relacher(void) { regle_lum = regle_son = false; }
 
 bool reglages_touche(int k) {
     if (verrou) {

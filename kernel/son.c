@@ -37,6 +37,7 @@ static int16_t *tampons;                 /* NBUF tampons de TRAMES_BUF trames st
 static uint32_t longueur[NBUF];          /* trames placées dans chaque tampon */
 static int plus_ancien, en_vol;          /* file : tampons donnés à la carte, pas finis */
 static uint32_t jouees, derniere_position;
+static int volume = 100;
 
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
 static inline void outl(uint16_t p, uint32_t v) { __asm__ volatile("outl %0,%1" :: "a"(v), "Nd"(p)); }
@@ -173,4 +174,14 @@ uint32_t snd_played_frames(void) {
 
 void snd_stop(void) {
     if (present) vider();
+}
+
+int snd_present(void) { return present; }
+int snd_volume(void) { return volume; }
+
+void snd_set_volume(int pourcent) {
+    volume = pourcent < 0 ? 0 : pourcent > 100 ? 100 : pourcent;
+    if (!present) return;
+    int attenuation = (100 - volume) * 31 / 100;            /* pas de 1,5 dB */
+    outw(nam + NAM_MAITRE, volume ? (attenuation << 8) | attenuation : 0x8000);
 }
