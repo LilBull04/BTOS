@@ -1,0 +1,28 @@
+/* BTOS — moteur JavaScript écrit de zéro (interpréteur d'arbre syntaxique).
+ * Toute la mémoire d'une exécution vient d'une « arène » libérée d'un coup à la fin :
+ * pas de ramasse-miettes, et aucune fuite possible vers le reste du noyau. */
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+typedef struct js js_t;
+
+/* liens avec l'extérieur (console, page web) ; tous facultatifs */
+typedef struct {
+    void *ud;
+    void (*print)(void *ud, const char *s, int len);             /* console.log */
+    void (*write)(void *ud, const char *html, int len);          /* document.write */
+    void (*alert)(void *ud, const char *msg);
+    bool (*get_html)(void *ud, const char *id, char *out, int max);   /* élément par id */
+    void (*set_html)(void *ud, const char *id, const char *html, bool text);
+    const char *title;
+    void (*set_title)(void *ud, const char *t);
+} js_host_t;
+
+js_t *js_new(size_t arena, const js_host_t *host);
+void  js_free(js_t *j);
+/* exécute un programme. Renvoie true si tout s'est bien passé ; sinon `err` contient le message.
+ * Si `result` n'est pas NULL, il reçoit la valeur de la dernière expression (pour la console). */
+bool  js_run(js_t *j, const char *src, int len, char *result, int rmax, char *err, int emax);
+int   js_steps(js_t *j);

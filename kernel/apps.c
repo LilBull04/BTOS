@@ -3,8 +3,10 @@
 #include "vfs.h"
 #include "pe.h"
 #include "net.h"
+#include "js.h"
+#include "jsrun.h"
 
-#define VERSION "0.3 « Cristal »"
+#define VERSION "0.4 « Lumière »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -70,6 +72,7 @@ typedef struct {
     char cwd[128];
     bool reading, ready;        /* lecture en cours pour un .exe (ReadConsoleA) */
     uint8_t cur;
+    js_t *js;                   /* console JavaScript active */
 } term_t;
 
 static const uint32_t con_pal[16] = {
@@ -149,6 +152,7 @@ void term_color(window_t *w, int attr) {
 
 static void term_prompt(window_t *w) {
     term_t *t = w->data;
+    if (t->js) { t->cur = 14; term_write(w, "js> ", 4); t->cur = 7; return; }
     t->cur = 11;
     char p[160];
     snprintf(p, sizeof p, "btos:%s> ", t->cwd);
@@ -186,11 +190,31 @@ static void cmd_help(window_t *w) {
         "  reseau            état de la connexion (alias : ipconfig)\n"
         "  ping <adresse>    mesure la latence (utile pour les jeux en ligne)\n"
         "  web [adresse]     ouvre le navigateur\n"
+        "  js [fichier.js]   console JavaScript, ou exécute un fichier\n"
         "  ver               version de BTOS\n"
         "  clavier azerty|qwerty   change la disposition du clavier\n"
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
         "  redemarrer, eteindre\n");
+}
+
+/* ---------- console JavaScript ---------- */
+static void js_print(void *ud, const char *s, int len) { term_write((window_t *)ud, s, len); }
+static void js_alert(void *ud, const char *msg) { (void)ud; wm_message_box("JavaScript", msg); }
+
+static js_t *term_new_js(window_t *w) {
+    js_host_t h; memset(&h, 0, sizeof h);
+    h.ud = w; h.print = js_print; h.alert = js_alert;
+    return js_new(8u << 20, &h);
+}
+
+static void js_line(window_t *w, const char *src, int len, bool show_result) {
+    term_t *t = w->data;
+    char res[600], err[220];
+    bool ok = kjs_run(t->js, src, len, res, sizeof res, err, sizeof err);
+    if (!wm_alive(w)) return;
+    if (!ok) { t->cur = 12; tprintf(w, "%s\n", err); t->cur = 7; }
+    else if (show_result && strcmp(res, "undefined")) { t->cur = 8; tprintf(w, "%s\n", res); t->cur = 7; }
 }
 
 static void term_exec(window_t *w, char *line) {
@@ -292,6 +316,23 @@ static void term_exec(window_t *w, char *line) {
         }
     }
     else if (!stricmp(line, "web")) app_browser(*arg ? arg : 0);
+    else if (!stricmp(line, "js")) {
+        if (*arg) {                                          /* js fichier.js */
+            path_resolve(t->cwd, arg, path, sizeof path);
+            vfs_file_t *f = vfs_find(path);
+            if (!f || f->is_dir) { tprintf(w, "Fichier introuvable : %s\n", arg); return; }
+            t->js = term_new_js(w);
+            if (!t->js) { tprintf(w, "Mémoire insuffisante.\n"); return; }
+            js_line(w, (const char *)f->data, f->size, false);
+            if (wm_alive(w)) { js_free(t->js); t->js = 0; }
+        } else {
+            t->js = term_new_js(w);
+            if (!t->js) { tprintf(w, "Mémoire insuffisante.\n"); return; }
+            t->cur = 14; tprintf(w, "Console JavaScript de BTOS (moteur écrit de zéro).\n");
+            t->cur = 8; tprintf(w, "Tapez du JavaScript, par exemple : [1,2,3].map(x => x * 2)\nTapez .quitter pour revenir au terminal.\n");
+            t->cur = 7;
+        }
+    }
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();
     else {
@@ -318,6 +359,12 @@ static void term_key(window_t *w, int k) {
         if (t->reading) { t->ready = true; return; }
         t->ilen = 0; t->input[0] = 0;
         if (pe_running()) return;           /* pas de commande pendant qu'un .exe tourne */
+        if (t->js) {
+            if (!strcmp(line, ".quitter") || !strcmp(line, ".exit")) { js_free(t->js); t->js = 0; }
+            else js_line(w, line, strlen(line), true);
+            if (wm_alive(w)) term_prompt(w);
+            return;
+        }
         term_exec(w, line);
         if (wm_alive(w)) term_prompt(w);
         return;

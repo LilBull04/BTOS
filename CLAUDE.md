@@ -12,7 +12,7 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   texte sombre sur verre clair, accent bleu `RGB(80,120,255)`. Rester cohérent avec `wm.c`.
 - Langue : interface, messages et commentaires **en français**.
 
-## Architecture (v0.3)
+## Architecture (v0.4)
 - x86 32 bits, mode protégé, pas encore de pagination ni de multitâche (tout en anneau 0).
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
@@ -26,6 +26,10 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - HTTPS : crypto.c (primitives testées contre les vecteurs de référence) + tls.c (TLS 1.3 client). `http_get(..., https, ...)`.
   Les certificats ne sont PAS encore vérifiés : ne jamais présenter la connexion comme « sûre » dans l'interface.
 - Navigateur : browser.c, analyse HTML tolérante → liste de « runs » (morceaux de texte positionnés), recalculée si la largeur change.
+- JavaScript : js.c (sans dépendance au noyau, testable sur PC avec `tests/js/lancer.sh`). Mémoire en « arène »
+  libérée d'un coup ; limites : 8 millions d'étapes, 70 appels imbriqués. Dans le noyau, toujours passer par
+  `kjs_run()` (jsrun.c) qui utilise une pile dédiée de 4 Mo.
+- Images : jpeg.c (baseline uniquement) ; le navigateur charge les <img> après le texte.
 - Curseur : dessiné directement dans le framebuffer (`gfx_fb_plot`), jamais dans `screen`. Un mouvement de souris
   sans changement visuel ne déclenche pas de recomposition : les fenêtres peuvent fournir `hover()` pour le signaler.
 - Chaînes : UTF-8 dans le code ; les octets Latin-1 isolés (claviers, .exe) sont aussi acceptés par `utf8_next`.

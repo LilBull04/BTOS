@@ -4,6 +4,9 @@
 #include "wm.h"
 #include "net.h"
 #include "tls.h"
+#include "jpeg.h"
+#include "js.h"
+#include "jsrun.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -11,8 +14,13 @@ static const uint32_t ACC = RGB(80, 120, 255);
 #define HOME "btos:accueil"
 
 /* ================================================================ structures */
-enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_BULLET = 254, F_HR = 255 };
-typedef struct { int x, y; int off, len; uint8_t font; uint32_t color; int16_t link; } run_t;
+enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
+typedef struct { int x, y; int off, len; uint8_t font; uint32_t color; int16_t link; int16_t w, h; } run_t;
+
+/* image d'une page : chargée après le texte */
+enum { IMG_WAIT, IMG_OK, IMG_FAIL };
+typedef struct { char url[512]; int state; int nw, nh; uint32_t *px; } img_t;
+#define MAX_IMGS 48
 
 typedef struct {
     char url[512], title[128];
@@ -27,6 +35,9 @@ typedef struct {
     char hist[32][512]; int nhist, pos;
     int hover_link;
     bool loading, secure;
+    img_t imgs[MAX_IMGS]; int nimgs;
+    bool img_loading, pending_push; char pending[512]; int gen;
+    char js_status[200];
     char status[160];
 } browser_t;
 
@@ -58,8 +69,9 @@ static const char *home_html =
     "<ul>"
     "<li>Les sites sécurisés (https) fonctionnent grâce au chiffrement TLS 1.3 de BTOS. Le cadenas est orange : "
     "la connexion est chiffrée, mais l'identité du site n'est pas encore vérifiée. N'entrez pas de mot de passe.</li>"
-    "<li>Pas encore d'images ni de JavaScript : le texte et les liens s'affichent. Les sites très dynamiques "
-    "(YouTube, réseaux sociaux) restent donc presque vides.</li>"
+    "<li>Le moteur JavaScript de BTOS exécute les scripts simples des pages. Les très gros sites (YouTube, réseaux "
+    "sociaux) demandent encore bien plus : ils restent presque vides.</li>"
+    "<li>Les images JPEG s'affichent ; les autres formats arrivent ensuite.</li>"
     "<li>Raccourcis : molette ou flèches pour défiler, Retour arrière pour revenir en arrière.</li>"
     "</ul>";
 
@@ -193,15 +205,19 @@ static run_t *run_add(browser_t *b) {
 static void finish_line(lay_t *L) {
     browser_t *b = L->b;
     int asc = 0, h = 0;
+    int desc = 0;
     for (int i = L->line_first; i < b->nruns; i++) {
+        if (b->runs[i].font == F_IMG) { if (b->runs[i].h > asc) asc = b->runs[i].h; continue; }
         if (b->runs[i].font >= F_BULLET) continue;
         const font_t *f = fnt(b->runs[i].font);
         if (f->ascent > asc) asc = f->ascent;
-        if (f->height > h) h = f->height;
+        if (f->height - f->ascent > desc) desc = f->height - f->ascent;
     }
+    h = asc + desc;
     if (!h) h = fnt(cur_font(L))->height;
     for (int i = L->line_first; i < b->nruns; i++)
         if (b->runs[i].font == F_BULLET) b->runs[i].y = L->y + asc * 6 / 10;
+        else if (b->runs[i].font == F_IMG) b->runs[i].y = L->y + asc - b->runs[i].h;
         else if (b->runs[i].font != F_HR) b->runs[i].y = L->y + asc - fnt(b->runs[i].font)->ascent;
     L->y += h + 4;
     L->line_first = b->nruns;
@@ -312,6 +328,18 @@ static bool attr(const char *tag, int tlen, const char *name, char *out, int max
 
 static bool is(const char *name, const char *t) { return !stricmp(name, t); }
 
+static bool url_resolve(const char *base, const char *href, char *out, int max);
+static int img_register(browser_t *b, const char *src) {
+    char u[512];
+    if (!url_resolve(b->url, src, u, sizeof u)) return -1;
+    for (int i = 0; i < b->nimgs; i++) if (!strcmp(b->imgs[i].url, u)) return i;
+    if (b->nimgs >= MAX_IMGS) return -1;
+    img_t *im = &b->imgs[b->nimgs];
+    strncpy(im->url, u, sizeof im->url);
+    im->state = IMG_WAIT; im->px = 0; im->nw = im->nh = 0;
+    return b->nimgs++;
+}
+
 static void layout(browser_t *b, int width) {
     b->nruns = 0; b->pool_len = 0;
     for (int i = 0; i < b->nlinks; i++) kfree(b->links[i]);
@@ -418,10 +446,32 @@ static void layout(browser_t *b, int width) {
                 continue;
             }
             if (is(name, "img")) {
-                char alt[120];
-                if (attr(tag, tlen, "alt", alt, sizeof alt) && alt[0]) {
+                char alt[120] = "", src[480] = "", ws[12] = "", hs[12] = "";
+                attr(tag, tlen, "alt", alt, sizeof alt);
+                attr(tag, tlen, "src", src, sizeof src);
+                attr(tag, tlen, "width", ws, sizeof ws);
+                attr(tag, tlen, "height", hs, sizeof hs);
+                int dw = 0, dh = 0;
+                for (char *c = ws; *c >= '0' && *c <= '9'; c++) dw = dw * 10 + *c - '0';
+                for (char *c = hs; *c >= '0' && *c <= '9'; c++) dh = dh * 10 + *c - '0';
+                int idx = src[0] ? img_register(b, src) : -1;
+                img_t *im = idx >= 0 ? &b->imgs[idx] : 0;
+                if (im && im->state == IMG_OK) {                 /* taille réelle, ajustée aux attributs */
+                    if (!dw && !dh) { dw = im->nw; dh = im->nh; }
+                    else if (!dh) dh = dw * im->nh / im->nw;
+                    else if (!dw) dw = dh * im->nw / im->nh;
+                }
+                int maxw = L.right - L.left - L.indent;
+                if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
+                if (im && dw >= 8 && dh >= 8 && im->state != IMG_FAIL) {
+                    if (!L.line_empty && L.x + dw > L.right) newline(&L, false);
+                    else if (L.space && !L.line_empty) L.x += 4;
+                    run_t *r = run_add(b);
+                    r->x = L.x; r->y = L.y; r->w = dw; r->h = dh; r->font = F_IMG; r->off = idx; r->len = 0;
+                    r->link = L.link; r->color = 0;
+                    L.x += dw; L.line_empty = false; L.space = false; L.gap = 0;
+                } else if (alt[0]) {
                     char t[130]; snprintf(t, sizeof t, "[%s]", alt);
-                    if (L.space && !L.line_empty) L.space = true;
                     emit(&L, t, strlen(t), RGBA(20, 24, 40, 130));
                     L.space = true;
                 }
@@ -508,9 +558,9 @@ static bool meta_refresh(const char *h, int len, char *out, int max) {
 static char *js_banner(const char *host, const char *html, int len, int *outlen) {
     char ban[2048];
     int n = snprintf(ban, sizeof ban,
-        "<h2>Ce site a besoin de JavaScript</h2>"
-        "<p>La connexion a réussi (%s), mais ce site construit sa page avec JavaScript, que le navigateur BTOS "
-        "n'exécute pas encore. Voici ce qu'il a envoyé sans JavaScript :</p><ul>", host);
+        "<h2>Ce site a besoin d'un JavaScript plus complet</h2>"
+        "<p>La connexion a réussi (%s). Ce site construit sa page avec beaucoup de JavaScript et d'interfaces du "
+        "navigateur (DOM, CSS, vidéo) que le moteur de BTOS ne gère pas encore. Voici ce qui a pu être affiché :</p><ul>", host);
     if (strstr(host, "google."))
         n += snprintf(ban + n, sizeof ban - n,
             "<li>Pour chercher sur le web, tapez vos mots-clés dans la barre d'adresse : "
@@ -529,6 +579,8 @@ static char *js_banner(const char *host, const char *html, int len, int *outlen)
 }
 
 static void set_html(browser_t *b, const char *html, int len) {
+    for (int i = 0; i < b->nimgs; i++) if (b->imgs[i].px) kfree(b->imgs[i].px);
+    b->nimgs = 0;
     if (b->html) kfree(b->html);
     b->html = kmalloc(len + 1);
     memcpy(b->html, html, len);
@@ -560,6 +612,163 @@ static void error_page(browser_t *b, const char *title, const char *msg, const c
             "<li><a href=\"btos:accueil\">Retour à l'accueil</a></li></ul>", url, enc);
     } else n += snprintf(h + n, sizeof h - n, "<p><a href=\"btos:accueil\">Retour à l'accueil</a></p>");
     set_html(b, h, n);
+}
+
+
+/* ================================================================ JavaScript des pages */
+typedef struct { char id[64]; char *html; bool text; } mutation_t;
+typedef struct {
+    const char *src; int len;          /* HTML d'origine */
+    char *out; int olen, ocap;         /* sortie de document.write du script courant */
+    mutation_t mut[32]; int nmut;
+    char title[128]; bool title_set;
+} page_ctx_t;
+
+static void pc_append(page_ctx_t *p, const char *s, int n) {
+    if (p->olen + n + 1 > p->ocap) {
+        int nc = (p->ocap + n) * 2 + 256;
+        char *nb = kmalloc(nc);
+        if (p->out) { memcpy(nb, p->out, p->olen); kfree(p->out); }
+        p->out = nb; p->ocap = nc;
+    }
+    memcpy(p->out + p->olen, s, n); p->olen += n; p->out[p->olen] = 0;
+}
+static void pg_write(void *ud, const char *s, int n) { pc_append(ud, s, n); }
+static void pg_alert(void *ud, const char *m) { (void)ud; wm_message_box("Message de la page", m); }
+static void pg_print(void *ud, const char *s, int n) { (void)ud; kprintf("[js] %.*s", n, s); }
+
+/* trouve l'élément id="..." : renvoie le début et la fin de son contenu */
+static bool find_elem(const char *h, int len, const char *id, int *cs, int *ce) {
+    int il = strlen(id);
+    for (int i = 0; i + il + 4 < len; i++) {
+        if (strnicmp(h + i, "id=", 3)) continue;
+        int k = i + 3; char q = (h[k] == '"' || h[k] == '\'') ? h[k++] : 0;
+        if (strncmp(h + k, id, il) || (q ? h[k + il] != q : (h[k + il] != ' ' && h[k + il] != '>'))) continue;
+        int st = i; while (st > 0 && h[st] != '<') st--;
+        char tag[16]; int t = 0;
+        for (int x = st + 1; x < len && t < 15 && (((h[x] | 32) >= 'a' && (h[x] | 32) <= 'z') || (h[x] >= '0' && h[x] <= '9')); x++) tag[t++] = h[x];
+        tag[t] = 0;
+        int x = i; while (x < len && h[x] != '>') x++;
+        if (x >= len) return false;
+        *cs = x + 1;
+        int depth = 1, tl = t;
+        for (int y = *cs; y + tl + 2 < len; y++) {
+            if (h[y] != '<') continue;
+            if (h[y + 1] == '/' && !strnicmp(h + y + 2, tag, tl)) { if (--depth == 0) { *ce = y; return true; } }
+            else if (!strnicmp(h + y + 1, tag, tl) && !((h[y + 1 + tl] | 32) >= 'a' && (h[y + 1 + tl] | 32) <= 'z')) depth++;
+        }
+        *ce = len;
+        return true;
+    }
+    return false;
+}
+
+static bool pg_get(void *ud, const char *id, char *out, int max) {
+    page_ctx_t *p = ud;
+    for (int m = p->nmut - 1; m >= 0; m--) if (!strcmp(p->mut[m].id, id)) { snprintf(out, max, "%s", p->mut[m].html); return true; }
+    int cs, ce;
+    if (!find_elem(p->src, p->len, id, &cs, &ce)) return false;
+    int n = ce - cs; if (n > max - 1) n = max - 1;
+    memcpy(out, p->src + cs, n); out[n] = 0;
+    return true;
+}
+static void pg_set(void *ud, const char *id, const char *html, bool text) {
+    page_ctx_t *p = ud;
+    if (p->nmut == 32) return;
+    mutation_t *m = &p->mut[p->nmut++];
+    strncpy(m->id, id, sizeof m->id);
+    int n = strlen(html);
+    m->html = kmalloc(n * 5 + 1);
+    if (!text) memcpy(m->html, html, n + 1);
+    else {                                              /* textContent : on échappe le HTML */
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            if (html[i] == '<') { memcpy(m->html + k, "&lt;", 4); k += 4; }
+            else if (html[i] == '>') { memcpy(m->html + k, "&gt;", 4); k += 4; }
+            else if (html[i] == '&') { memcpy(m->html + k, "&amp;", 5); k += 5; }
+            else m->html[k++] = html[i];
+        }
+        m->html[k] = 0;
+    }
+}
+
+/* Exécute les scripts de la page dans l'ordre et renvoie le HTML transformé (ou NULL si aucun script). */
+static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int len, int *outlen) {
+    page_ctx_t *pc = kcalloc(sizeof *pc);
+    pc->src = html; pc->len = len;
+    js_host_t h; memset(&h, 0, sizeof h);
+    h.ud = pc; h.print = pg_print; h.write = pg_write; h.alert = pg_alert; h.get_html = pg_get; h.set_html = pg_set;
+    h.title = b->title;
+    js_t *js = 0;
+    int ok = 0, bad = 0, scripts = 0, ext = 0;
+    char first_err[160] = "";
+    char *res = 0; int rlen = 0, rcap = 0;
+    int copied = 0;
+    #define RAPP(s, n) do { int _n = (n); if (rlen + _n + 1 > rcap) { int nc = (rcap + _n) * 2 + 1024; char *nb = kmalloc(nc); if (res) { memcpy(nb, res, rlen); kfree(res); } res = nb; rcap = nc; } memcpy(res + rlen, (s), _n); rlen += _n; res[rlen] = 0; } while (0)
+    for (int i = 0; i + 8 < len; i++) {
+        if (html[i] != '<' || strnicmp(html + i, "<script", 7) || ((html[i + 7] | 32) >= 'a' && (html[i + 7] | 32) <= 'z')) continue;
+        int te = i; while (te < len && html[te] != '>') te++;
+        if (te >= len) break;
+        char type[48] = "", src[480] = "";
+        attr(html + i + 7, te - i - 7, "type", type, sizeof type);
+        attr(html + i + 7, te - i - 7, "src", src, sizeof src);
+        int ce = te + 1;
+        while (ce + 9 <= len && strnicmp(html + ce, "</script", 8)) ce++;
+        int end = ce; while (end < len && html[end] != '>') end++;
+        if (end < len) end++;
+        bool runnable = !type[0] || strstr(type, "javascript") || strstr(type, "ecmascript");
+        if (!runnable) { i = end - 1; continue; }
+        scripts++;
+        if (!js) { js = js_new(32u << 20, &h); if (!js) break; }
+        const char *code = html + te + 1; int clen = ce - te - 1;
+        uint8_t *dl = 0;
+        if (src[0]) {                                     /* script externe : seulement s'il est raisonnable */
+            char u[512], host[256], path[400]; int port; bool https;
+            if (ext >= 4 || !url_resolve(b->url, src, u, sizeof u) || !url_split(u, host, &port, path, &https)) { i = end - 1; continue; }
+            ext++;
+            snprintf(b->status, sizeof b->status, "Chargement d'un script (%s)...", host);
+            wm_dirty(); wm_pump();
+            http_resp_t r;
+            bool got = http_get(host, port, path, https, &r);
+            if (!wm_alive(w)) { if (got) kfree(r.body); break; }
+            if (!got || r.status != 200 || r.len > 200000) { if (got) kfree(r.body); i = end - 1; continue; }
+            dl = r.body; code = (char *)r.body; clen = r.len;
+        }
+        snprintf(b->status, sizeof b->status, "Exécution de JavaScript (%d)...", scripts);
+        wm_dirty();
+        pc->olen = 0;
+        char err[200];
+        if (kjs_run(js, code, clen, 0, 0, err, sizeof err)) ok++;
+        else { bad++; if (!first_err[0]) snprintf(first_err, sizeof first_err, "%s", err); }
+        if (dl) kfree(dl);
+        if (!wm_alive(w)) break;
+        /* le script est remplacé par ce qu'il a écrit avec document.write */
+        RAPP(html + copied, i - copied);
+        if (pc->olen) RAPP(pc->out, pc->olen);
+        copied = end;
+        i = end - 1;
+    }
+    if (js) js_free(js);
+    if (!scripts) { kfree(pc); if (res) kfree(res); return 0; }
+    RAPP(html + copied, len - copied);
+    /* modifications faites par getElementById(...).innerHTML = ... */
+    for (int m = 0; m < pc->nmut; m++) {
+        int cs, ce2;
+        if (find_elem(res, rlen, pc->mut[m].id, &cs, &ce2)) {
+            int nl = strlen(pc->mut[m].html);
+            char *nr = kmalloc(rlen - (ce2 - cs) + nl + 1);
+            memcpy(nr, res, cs); memcpy(nr + cs, pc->mut[m].html, nl); memcpy(nr + cs + nl, res + ce2, rlen - ce2);
+            rlen = rlen - (ce2 - cs) + nl; nr[rlen] = 0;
+            kfree(res); res = nr;
+        }
+        kfree(pc->mut[m].html);
+    }
+    if (pc->out) kfree(pc->out);
+    kfree(pc);
+    if (bad) snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d/%d scripts exécutés (%s)", ok, ok + bad, first_err);
+    else snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d script%s exécuté%s", ok, ok > 1 ? "s" : "", ok > 1 ? "s" : "");
+    *outlen = rlen;
+    return res;
 }
 
 static void navigate(window_t *w, const char *input, bool push);
@@ -624,24 +833,79 @@ static void load(window_t *w, const char *url_in) {
             }
             int text, scripts;
             page_stats((char *)r.body, r.len, &text, &scripts);
-            if ((scripts >= 3 && text < 400) || (scripts >= 15 && text < 3000)) {
-                int nl; char *h = js_banner(host, (char *)r.body, r.len, &nl);
+            /* exécution du JavaScript de la page */
+            b->js_status[0] = 0;
+            int jl = 0;
+            char *jh = scripts ? run_page_scripts(w, b, (char *)r.body, r.len, &jl) : 0;
+            if (!wm_alive(w)) { if (jh) kfree(jh); kfree(r.body); return; }
+            const char *ph = jh ? jh : (char *)r.body; int plen = jh ? jl : r.len;
+            int text2, scripts2;
+            page_stats(ph, plen, &text2, &scripts2);
+            if ((scripts >= 3 && text2 < 400) || (scripts >= 15 && text2 < 3000)) {
+                int nl; char *h = js_banner(host, ph, plen, &nl);
                 set_html(b, h, nl); kfree(h);
-            } else set_html(b, (char *)r.body, r.len);
+            } else set_html(b, ph, plen);
+            if (jh) kfree(jh);
         }
         kfree(r.body);
         if (https) snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - %s - certificat non vérifié",
                             r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms, tls_info.cipher);
         else snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - connexion non chiffrée", r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms);
+        if (b->js_status[0]) snprintf(b->status, sizeof b->status, "%s", b->js_status);
         strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
         break;
     }
     b->loading = false;
 }
 
+static void load_images(window_t *w) {
+    browser_t *b = w->data;
+    int gen = b->gen;
+    layout(b, wm_client(w).w);            /* la mise en page repère les balises <img> */
+    b->img_loading = true;
+    b->pending[0] = 0;
+    int done = 0;
+    for (int i = 0; i < b->nimgs && b->gen == gen && !b->pending[0]; i++) {
+        img_t *im = &b->imgs[i];
+        if (im->state != IMG_WAIT) continue;
+        char host[256], path[400]; int port; bool https;
+        if (!url_split(im->url, host, &port, path, &https)) { im->state = IMG_FAIL; continue; }
+        snprintf(b->status, sizeof b->status, "Chargement des images (%d/%d)...", done + 1, b->nimgs);
+        wm_dirty(); wm_pump();
+        if (!wm_alive(w)) return;
+        http_resp_t r;
+        bool ok = http_get(host, port, path, https, &r);
+        if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
+        im->state = IMG_FAIL;
+        if (ok && r.status == 200 && r.len > 4 && r.body[0] == 0xFF && r.body[1] == 0xD8) {
+            int iw, ih;
+            uint32_t *px = jpeg_decode(r.body, r.len, &iw, &ih);
+            if (px) { im->px = px; im->nw = iw; im->nh = ih; im->state = IMG_OK; }
+        }
+        if (ok) kfree(r.body);
+        done++;
+        b->laid_w = 0;                    /* refait la mise en page avec la vraie taille */
+        wm_dirty();
+    }
+    b->img_loading = false;
+    if (b->gen == gen && done) snprintf(b->status, sizeof b->status, "Terminé - %d image%s chargée%s", done, done > 1 ? "s" : "", done > 1 ? "s" : "");
+    if (b->pending[0]) {
+        char u[512]; strncpy(u, b->pending, sizeof u);
+        b->pending[0] = 0;
+        navigate(w, u, b->pending_push);
+    }
+}
+
+static void navigate(window_t *w, const char *input, bool push);
+
 static void navigate(window_t *w, const char *input, bool push) {
     browser_t *b = w->data;
     if (b->loading) return;
+    if (b->img_loading) {                 /* on finit proprement le téléchargement d'image en cours */
+        strncpy(b->pending, input, sizeof b->pending);
+        b->pending_push = push;
+        return;
+    }
     char url[512];
     while (*input == ' ') input++;
     if (!*input) return;
@@ -659,8 +923,10 @@ static void navigate(window_t *w, const char *input, bool push) {
         b->pos = b->nhist++;
     }
     b->addr_focus = false;
+    b->gen++;
     load(w, url);
     if (wm_alive(w)) snprintf(w->title, sizeof w->title, "%s - Navigateur", b->title[0] ? b->title : b->url);
+    if (wm_alive(w)) { wm_dirty(); load_images(w); }
     if (wm_alive(w) && push && b->pos >= 0) strncpy(b->hist[b->pos], b->url, 512);
     wm_dirty();
 }
@@ -684,6 +950,32 @@ static void chevron(surface_t *s, int cx, int cy, int dir, uint32_t c) {
 
 static void tool_btn(surface_t *s, rect_t c, rect_t r, bool enabled) {
     fill_circle(s, c.x + r.x + r.w / 2, c.y + r.y + r.h / 2, 15, enabled ? RGBA(255, 255, 255, 170) : RGBA(255, 255, 255, 70));
+}
+
+/* dessine une image mise à l'échelle (plus proche voisin), coins arrondis */
+static void draw_img(surface_t *s, img_t *im, int x, int y, int w, int h, bool hover) {
+    if (im->state != IMG_OK) {
+        fill_round(s, x, y, w, h, 8, RGBA(20, 24, 40, im->state == IMG_WAIT ? 25 : 15));
+        return;
+    }
+    rect_t k = s->clip;
+    int r = w > 60 && h > 60 ? 10 : 0;
+    for (int j = 0; j < h; j++) {
+        int ty = y + j;
+        if (ty < k.y || ty >= k.y + k.h) continue;
+        const uint32_t *srow = im->px + (j * im->nh / h) * im->nw;
+        int inset = 0;
+        if (r) {
+            int yy = j < r ? r - j : (j >= h - r ? j - (h - r) + 1 : 0);
+            if (yy) { int q = 0; while ((q + 1) * (q + 1) <= r * r - yy * yy) q++; inset = r - q; }
+        }
+        for (int i = inset; i < w - inset; i++) {
+            int tx = x + i;
+            if (tx < k.x || tx >= k.x + k.w) continue;
+            uint32_t c = srow[i * im->nw / w];
+            s->px[ty * s->w + tx] = hover ? blend(c, RGB(255, 255, 255), 30) : c;
+        }
+    }
 }
 
 static void browser_paint(window_t *w, surface_t *s, rect_t c) {
@@ -739,6 +1031,7 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
         if (y > pr.y + pr.h || y < pr.y - 40) continue;
         if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, RGBA(20, 24, 40, 50)); continue; }
         if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
+        if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
         const font_t *f = fnt(rn->font);
         bool hov = rn->link >= 0 && rn->link == b->hover_link;
         uint32_t col = hov ? RGB(30, 50, 180) : rn->color;
@@ -771,6 +1064,11 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
 static int link_at(browser_t *b, rect_t pr, int x, int y) {
     for (int i = 0; i < b->nruns; i++) {
         run_t *rn = &b->runs[i];
+        if (rn->font == F_IMG) {
+            int ry = pr.y + rn->y - b->scroll;
+            if (rn->link >= 0 && x >= pr.x + rn->x && x < pr.x + rn->x + rn->w && y >= ry && y < ry + rn->h) return rn->link;
+            continue;
+        }
         if (rn->link < 0 || rn->font >= F_BULLET) continue;
         const font_t *f = fnt(rn->font);
         int ry = pr.y + rn->y - b->scroll;

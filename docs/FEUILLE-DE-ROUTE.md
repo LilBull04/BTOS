@@ -19,6 +19,10 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 
 - [x] Navigateur : contenu <noscript>, redirections <meta refresh>, bandeau « ce site a besoin de JavaScript »
 
+## v0.4 « Lumière » — fait
+- [x] Moteur JavaScript écrit de zéro (console `js`, scripts des pages)
+- [x] Décodeur JPEG + images dans le navigateur
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|
@@ -28,7 +32,8 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | TLS 1.2 (anciens serveurs) et compression gzip | | |
 | Images dans le navigateur (PNG, JPEG, GIF) | LilBull04 (+ son Claude) | |
 | CSS de base (couleurs, marges, tailles) | | |
-| Moteur JavaScript | | énorme chantier, nécessaire pour la plupart des sites |
+| JavaScript : expressions régulières, Promise/async, Map/Set, getters/setters complets | LilBull04 (+ son Claude) | |
+| DOM complet (createElement, appendChild, événements) + CSS de base | | nécessaire pour les sites modernes |
 | Vidéo (H.264/VP9) + son | | pour YouTube |
 | Pilote réseau Intel e1000 (VirtualBox, beaucoup de PC) | Nathan (+ son Claude) | |
 | Accélération graphique / OpenGL ou DirectX via notre couche Win32 | | prérequis pour les jeux |
