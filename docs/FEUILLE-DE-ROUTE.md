@@ -19,6 +19,23 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 
 - [x] Navigateur : contenu <noscript>, redirections <meta refresh>, bandeau « ce site a besoin de JavaScript »
 
+## v0.4 « Lumière » — fait
+- [x] Moteur JavaScript écrit de zéro (console `js`, scripts des pages)
+- [x] Décodeur JPEG + images dans le navigateur
+
+## v0.5 « Écran » — fait
+- [x] YouTube affiché par le moteur JavaScript (recherche, miniatures, page vidéo, suggestions)
+
+## v0.6 « Fenêtre » — fait
+- [x] Plusieurs connexions TCP simultanées
+- [x] Écran distant (client VNC) : vrai Chrome / vrai YouTube affiché dans BTOS
+
+## v0.7 « Esprit » — fait
+- [x] Assistant IA local (Ollama sur le PC) : fenêtre de discussion + commande `ia`
+
+## v0.8 « BTIA » — fait
+- [x] BTIA : l'IA locale agit sur BTOS (13 outils, confirmations pour les actions risquées)
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|
@@ -28,8 +45,10 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | TLS 1.2 (anciens serveurs) et compression gzip | | |
 | Images dans le navigateur (PNG, JPEG, GIF) | LilBull04 (+ son Claude) | |
 | CSS de base (couleurs, marges, tailles) | | |
-| Moteur JavaScript | | énorme chantier, nécessaire pour la plupart des sites |
-| Vidéo (H.264/VP9) + son | | pour YouTube |
+| JavaScript : expressions régulières, Promise/async, Map/Set, getters/setters complets | LilBull04 (+ son Claude) | |
+| DOM complet (createElement, appendChild, événements) + CSS de base | | nécessaire pour les sites modernes |
+| Lecture vidéo YouTube : flux MP4 (H.264) + AAC, pilote son | | pour regarder les vidéos sans l'écran distant |
+| Écran distant : compression (Tight/ZRLE) et son | | plus fluide pour la vidéo |
 | Pilote réseau Intel e1000 (VirtualBox, beaucoup de PC) | Nathan (+ son Claude) | |
 | Accélération graphique / OpenGL ou DirectX via notre couche Win32 | | prérequis pour les jeux |
 

@@ -40,6 +40,9 @@ void reboot(void) {
 }
 
 void wm_dirty(void) { dirty = true; }
+
+static void (*idle_fns[8])(void); static int nidle;
+void wm_add_idle(void (*fn)(void)) { if (nidle < 8) idle_fns[nidle++] = fn; }
 window_t *wm_focused(void) { return focused; }
 
 bool wm_alive(window_t *w) {
@@ -55,19 +58,31 @@ rect_t wm_client(window_t *w) {
 /* Composition originale : dégradé nocturne + halos de lumière colorés « réfractés ». */
 typedef struct { int x, y, r; int cr, cg, cb; } blob_t;
 
+/* thèmes de fond d'écran : couleurs des 5 halos + dégradé (haut, bas) */
+static const char *theme_names[] = { "violet", "ocean", "foret", "coucher", "nuit", 0 };
+static const uint8_t themes[5][7][3] = {
+    { {90,60,255}, {255,90,190}, {40,200,255}, {140,80,255}, {255,170,90}, {12,16,48}, {30,14,70} },
+    { {40,120,255}, {40,220,230}, {60,170,255}, {20,90,200}, {120,240,220}, {8,20,48}, {10,40,70} },
+    { {60,200,120}, {180,230,90}, {40,160,140}, {90,220,170}, {230,220,120}, {8,28,20}, {16,48,30} },
+    { {255,120,60}, {255,80,140}, {255,190,90}, {200,70,160}, {255,220,140}, {40,14,30}, {70,24,40} },
+    { {60,70,140}, {110,60,160}, {40,90,140}, {80,80,120}, {140,110,180}, {6,8,16}, {12,12,24} },
+};
+static int theme;
+
 static void make_wallpaper(void) {
     int W = screen.w, H = screen.h;
-    wall = surface_new(W, H);
+    if (!wall) wall = surface_new(W, H);
+    const uint8_t (*T)[3] = themes[theme];
     const blob_t blobs[] = {
-        { W * 18 / 100, H * 30 / 100, W * 45 / 100,  90,  60, 255 },
-        { W * 80 / 100, H * 22 / 100, W * 40 / 100, 255,  90, 190 },
-        { W * 62 / 100, H * 85 / 100, W * 50 / 100,  40, 200, 255 },
-        { W * 35 / 100, H * 95 / 100, W * 30 / 100, 140,  80, 255 },
-        { W * 95 / 100, H * 70 / 100, W * 25 / 100, 255, 170,  90 },
+        { W * 18 / 100, H * 30 / 100, W * 45 / 100, T[0][0], T[0][1], T[0][2] },
+        { W * 80 / 100, H * 22 / 100, W * 40 / 100, T[1][0], T[1][1], T[1][2] },
+        { W * 62 / 100, H * 85 / 100, W * 50 / 100, T[2][0], T[2][1], T[2][2] },
+        { W * 35 / 100, H * 95 / 100, W * 30 / 100, T[3][0], T[3][1], T[3][2] },
+        { W * 95 / 100, H * 70 / 100, W * 25 / 100, T[4][0], T[4][1], T[4][2] },
     };
     for (int y = 0; y < H; y++) {
         int t = y * 255 / H;
-        int br = 12 + (30 - 12) * t / 255, bg = 16 + (14 - 16) * t / 255, bb = 48 + (70 - 48) * t / 255;
+        int br = T[5][0] + (T[6][0] - T[5][0]) * t / 255, bg = T[5][1] + (T[6][1] - T[5][1]) * t / 255, bb = T[5][2] + (T[6][2] - T[5][2]) * t / 255;
         for (int x = 0; x < W; x++) {
             int r = br, g = bg, b = bb;
             for (unsigned i = 0; i < sizeof blobs / sizeof *blobs; i++) {
@@ -89,7 +104,7 @@ static void make_wallpaper(void) {
             wall->px[y * W + x] = RGB(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
         }
     }
-    wall_blur = surface_new(W, H);
+    if (!wall_blur) wall_blur = surface_new(W, H);
     memcpy(wall_blur->px, wall->px, W * H * 4);
     blur(wall_blur, 22, 3);
 }
@@ -165,6 +180,24 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         fill_rect(s, cx - lw / 2, cy - r, lw, 2 * r, c);
         fill_rect(s, cx - r * 85 / 100, cy - r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
         fill_rect(s, cx - r * 85 / 100, cy + r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
+        break;
+    }
+    case ICON_REMOTE: {                     /* écran + flèche : affichage d'un autre ordinateur */
+        icon_base(s, x, y, sz, RGB(255, 120, 120), RGB(210, 50, 80));
+        fill_round(s, x + u * 18 / 100, y + u * 24 / 100, u * 64 / 100, u * 42 / 100, u / 16 + 1, RGBA(255, 255, 255, 240));
+        fill_rect(s, x + u * 44 / 100, y + u * 66 / 100, u * 12 / 100, u * 8 / 100, RGBA(255, 255, 255, 240));
+        fill_rect(s, x + u * 32 / 100, y + u * 74 / 100, u * 36 / 100, lw, RGBA(255, 255, 255, 240));
+        int cx = x + u / 2, cy = y + u * 45 / 100;
+        for (int k = 0; k <= u * 12 / 100; k++) fill_rect(s, cx - u * 5 / 100, cy - u * 12 / 100 + k, k * 2 / 3 + 1, 1, RGB(210, 50, 80));
+        for (int k = 0; k <= u * 12 / 100; k++) fill_rect(s, cx - u * 5 / 100, cy + u * 12 / 100 - k, k * 2 / 3 + 1, 1, RGB(210, 50, 80));
+        break;
+    }
+    case ICON_AI: {                         /* bulle de discussion avec une étincelle */
+        icon_base(s, x, y, sz, RGB(120, 230, 200), RGB(40, 150, 200));
+        fill_round(s, x + u * 16 / 100, y + u * 20 / 100, u * 68 / 100, u * 48 / 100, u / 7 + 1, RGBA(255, 255, 255, 240));
+        for (int k = 0; k < u * 14 / 100; k++) fill_rect(s, x + u * 26 / 100, y + u * 66 / 100 + k, u * 14 / 100 - k, 1, RGBA(255, 255, 255, 240));
+        int cx = x + u / 2, cy = y + u * 44 / 100, r = u * 13 / 100;
+        for (int k = -r; k <= r; k++) { int ww = (r - (k < 0 ? -k : k)) / 3 + 1; fill_rect(s, cx - ww, cy + k, ww * 2 + 1, 1, RGB(40, 150, 200)); fill_rect(s, cx + k, cy - ww, 1, ww * 2 + 1, RGB(40, 150, 200)); }
         break;
     }
     case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
@@ -299,22 +332,26 @@ static const launcher_t desk_items[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "Chrome distant", ICON_REMOTE, "app:remote" },
+    { "BTIA", ICON_AI, "app:ai" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
-    { "Fenetre.exe", ICON_EXE, "/Programmes/fenetre.exe" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" },
 };
 #define NDESK (int)(sizeof desk_items / sizeof *desk_items)
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "BTIA", ICON_AI, "app:ai" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
-#define NPIN 5
+#define NPIN 6
 static const launcher_t menu_items[] = {
+    { "BTIA (IA locale)", ICON_AI, "app:ai" },
     { "Navigateur web", ICON_BROWSER, "app:browser" },
+    { "Écran distant (vrai YouTube)", ICON_REMOTE, "app:remote" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -322,7 +359,7 @@ static const launcher_t menu_items[] = {
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
     { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 7
+#define NMENU 9
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -330,10 +367,12 @@ static void launch(const char *t) {
     else if (!strcmp(t, "app:notes")) app_notes(0);
     else if (!strcmp(t, "app:about")) app_about();
     else if (!strcmp(t, "app:browser")) app_browser(0);
+    else if (!strcmp(t, "app:remote")) app_remote(0);
+    else if (!strcmp(t, "app:ai")) app_ai();
     else open_path(t, 0);
 }
 
-static rect_t desk_rect(int i) { return (rect_t){ 18, 14 + i * 92, 88, 88 }; }
+static rect_t desk_rect(int i) { return (rect_t){ 18, 10 + i * 84, 88, 82 }; }
 
 /* éléments du dock : 0 = Démarrer, 1..NPIN = épinglés, puis fenêtres non épinglées */
 #define DOCK_ITEM 46
@@ -365,7 +404,7 @@ static rect_t dock_item(int i) {
 
 static rect_t menu_rect(void) {
     rect_t d = dock_rect();
-    return (rect_t){ d.x, d.y - 12 - 476, 320, 476 };
+    return (rect_t){ d.x, d.y - 12 - 568, 320, 568 };
 }
 static rect_t menu_item(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12, m.y + 88 + i * 46, m.w - 24, 42 }; }
 static rect_t menu_power(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12 + i * 150, m.y + m.h - 54, 144, 40 }; }
@@ -400,8 +439,8 @@ static void paint_desktop(void) {
         rect_t r = desk_rect(i);
         if (sel_desk == i || hover_desk == i)
             fill_round(&screen, r.x, r.y, r.w, r.h, 12, RGBA(255, 255, 255, sel_desk == i ? 70 : 35));
-        draw_icon(&screen, desk_items[i].icon, r.x + 20, r.y + 8, 48);
-        rect_t tr = { r.x - 4, r.y + 60, r.w + 8, 24 };
+        draw_icon(&screen, desk_items[i].icon, r.x + 22, r.y + 6, 44);
+        rect_t tr = { r.x - 4, r.y + 54, r.w + 8, 24 };
         draw_text_center(&screen, font_ui, (rect_t){ tr.x + 1, tr.y + 1, tr.w, tr.h }, desk_items[i].label, RGBA(0, 0, 0, 140));
         draw_text_center(&screen, font_ui, tr, desk_items[i].label, RGB(255, 255, 255));
     }
@@ -640,6 +679,8 @@ void wm_pump(void) {
     mouse_evt_t e;
     bool moved = false;
     net_poll();
+    static int idle_depth;
+    if (!idle_depth) { idle_depth++; for (int i = 0; i < nidle; i++) idle_fns[i](); idle_depth--; }
     while (mouse_get(&e)) {
         mx += e.dx; my += e.dy;
         if (mx < 0) mx = 0;
@@ -756,4 +797,79 @@ void wm_message_box(const char *title, const char *text) {
     while (!m.done && wm_alive(win)) wm_pump();
     if (wm_alive(win)) wm_close(win);
     win->data = 0;
+}
+
+
+/* ======================================================= services pour BTIA (l'assistant IA) */
+bool wm_set_theme(const char *name) {
+    for (int i = 0; theme_names[i]; i++)
+        if (!stricmp(name, theme_names[i])) { theme = i; make_wallpaper(); dirty = true; return true; }
+    return false;
+}
+const char *wm_theme_list(void) { return "violet, ocean, foret, coucher, nuit"; }
+
+int wm_list_windows(char *out, int max) {
+    int k = 0, n = 0;
+    out[0] = 0;
+    for (window_t *t = windows; t && k < max - 80; t = t->next) {
+        if (t->closed) continue;
+        k += snprintf(out + k, max - k, "%s- %s%s\n", "", t->title, t == focused ? " (au premier plan)" : t->minimized ? " (réduite)" : "");
+        n++;
+    }
+    if (!n) snprintf(out, max, "(aucune fenêtre ouverte)\n");
+    return n;
+}
+
+bool wm_close_title(const char *title) {
+    for (window_t *t = windows; t; t = t->next)
+        if (!t->closed && (!stricmp(t->title, title) || strstr(t->title, title))) { wm_close(t); return true; }
+    return false;
+}
+
+/* boîte de dialogue Oui / Non (bloquante) */
+typedef struct { const char *text; int answer; int hover; } confirm_t;
+static rect_t conf_btn(window_t *w, int i) { rect_t c = wm_client(w); return (rect_t){ c.w - 220 + i * 110, c.h - 48, 100, 36 }; }
+static void conf_paint(window_t *w, surface_t *s, rect_t c) {
+    confirm_t *m = w->data;
+    fill_round(s, c.x, c.y, c.w, c.h, 10, RGBA(255, 255, 255, 160));
+    draw_icon(s, ICON_AI, c.x + 18, c.y + 18, 36);
+    int y = c.y + 20; char line[200]; int n = 0;
+    for (const char *p = m->text;; p++) {
+        if (*p == '\n' || !*p || n == 199) {
+            line[n] = 0; draw_text(s, font_ui, c.x + 70, y, line, RGB(20, 24, 40)); y += font_ui->height + 4; n = 0;
+            if (!*p) break;
+            if (*p != '\n') line[n++] = *p;
+        } else line[n++] = *p;
+    }
+    for (int i = 0; i < 2; i++) {
+        rect_t b = conf_btn(w, i); b.x += c.x; b.y += c.y;
+        fill_round(s, b.x, b.y, b.w, b.h, 10, i ? RGB(232, 72, 85) : RGBA(255, 255, 255, 220));
+        draw_text_center(s, font_bold, b, i ? "Oui" : "Non", i ? RGB(255, 255, 255) : RGB(20, 24, 40));
+    }
+}
+static void conf_mouse(window_t *w, int ev, int x, int y) {
+    confirm_t *m = w->data;
+    if (ev != EV_UP) return;
+    for (int i = 0; i < 2; i++) if (in(conf_btn(w, i), x, y)) m->answer = i;
+}
+static void conf_key(window_t *w, int k) { confirm_t *m = w->data; if (k == 27) m->answer = 0; if (k == '\n') m->answer = 1; }
+
+bool wm_confirm(const char *title, const char *text) {
+    confirm_t m = { text, -1, -1 };
+    int lines = 1, maxw = 0;
+    char tmp[200]; int n = 0;
+    for (const char *p = text;; p++) {
+        if (*p == '\n' || !*p || n == 199) { tmp[n] = 0; int cw = text_width(font_ui, tmp); if (cw > maxw) maxw = cw; n = 0; if (*p == '\n') lines++; if (!*p) break; }
+        else tmp[n++] = *p;
+    }
+    int w = maxw + 120; if (w < 380) w = 380;
+    int h = TITLE_H + 8 + 30 + lines * (font_ui->height + 4) + 60;
+    window_t *win = wm_open(title, ICON_AI, w, h);
+    win->x = (screen.w - w) / 2; win->y = (screen.h - h) / 2 - 40;
+    win->dialog = true; win->resizable = false;
+    win->data = &m; win->paint = conf_paint; win->mouse = conf_mouse; win->key = conf_key;
+    while (m.answer < 0 && wm_alive(win)) wm_pump();
+    if (wm_alive(win)) wm_close(win);
+    win->data = 0;
+    return m.answer == 1;
 }

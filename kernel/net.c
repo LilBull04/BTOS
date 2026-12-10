@@ -6,6 +6,7 @@
 #include "e1000.h"
 
 net_info_t net;
+const char *http_cookie, *http_ua;
 void (*net_idle)(void);
 
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
@@ -338,18 +339,49 @@ bool dns_resolve(const char *host, uint32_t *ip) {
 
 /* ---------------------------------------------------------------- TCP (client simple) */
 enum { T_CLOSED, T_SYN_SENT, T_EST };
-static struct {
+/* plusieurs connexions possibles : « tc » désigne la connexion courante (voir tcp_use) */
+typedef struct {
     int state; uint32_t rip; uint16_t rport, lport;
     uint32_t snd_nxt, snd_una, rcv_nxt;
     bool fin, rst;
     uint8_t *buf; int len, cap, max, rd;
-} tc;
+    int last_win;
+} tcpc_t;
+#define TCP_SLOTS 4
+static tcpc_t conns[TCP_SLOTS];
+static int cur;
+#define tc (conns[cur])
+
+static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq);
+int tcp_use(int slot) { int p = cur; if (slot >= 0 && slot < TCP_SLOTS) cur = slot; return p; }
+int tcp_avail(void) { return tc.len - tc.rd; }
+bool tcp_alive(void) { return tc.state == T_EST && !tc.rst; }
+bool tcp_closed_by_peer(void) { return tc.fin || tc.rst || tc.state != T_EST; }
+void tcp_set_max(int max) { tc.max = max; }
+/* lecture non bloquante : copie n octets seulement s'ils sont tous disponibles */
+bool tcp_take(uint8_t *dst, int n) {
+    if (tc.len - tc.rd < n) return false;
+    if (dst) memcpy(dst, tc.buf + tc.rd, n);
+    tc.rd += n;
+    if (tc.rd == tc.len) tc.rd = tc.len = 0;
+    else if (tc.rd > (1 << 20) && tc.rd > tc.len / 2) {          /* compacte le tampon */
+        memmove(tc.buf, tc.buf + tc.rd, tc.len - tc.rd);
+        tc.len -= tc.rd; tc.rd = 0;
+    }
+    if (tc.last_win < 16384 && tc.max - (tc.len - tc.rd) >= 16384 && tc.state == T_EST)
+        tcp_out(0x10, 0, 0, tc.snd_nxt);                          /* la fenêtre se rouvre : on prévient */
+    return true;
+}
 
 static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq) {
     uint8_t buf[1500];
     tcp_t *t = (tcp_t *)buf;
     int hl = sizeof *t + (flags & 0x02 ? 4 : 0);
-    *t = (tcp_t){ htons(tc.lport), htons(tc.rport), htonl(seq), htonl(tc.rcv_nxt), (hl / 4) << 4, flags, htons(32768), 0, 0 };
+    int freesp = tc.max - (tc.len - tc.rd);
+    if (freesp > 65535) freesp = 65535;
+    if (freesp < 0) freesp = 0;
+    tc.last_win = freesp;
+    *t = (tcp_t){ htons(tc.lport), htons(tc.rport), htonl(seq), htonl(tc.rcv_nxt), (hl / 4) << 4, flags, htons(freesp), 0, 0 };
     if (flags & 0x02) { buf[20] = 2; buf[21] = 4; buf[22] = 1460 >> 8; buf[23] = 1460 & 255; }   /* MSS */
     memcpy(buf + hl, data, len);
     uint8_t pseudo[12];
@@ -361,8 +393,19 @@ static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq) {
     return ip_send(tc.rip, 6, buf, hl + len);
 }
 
+static void tcp_in_one(ip_t *ip, tcp_t *t, int len);
 static void tcp_in(ip_t *ip, tcp_t *t, int len) {
-    if (tc.state == T_CLOSED || ip->src != tc.rip || ntohs(t->sport) != tc.rport || ntohs(t->dport) != tc.lport) return;
+    for (int i = 0; i < TCP_SLOTS; i++) {
+        tcpc_t *c = &conns[i];
+        if (c->state == T_CLOSED || ip->src != c->rip || ntohs(t->sport) != c->rport || ntohs(t->dport) != c->lport) continue;
+        int save = cur; cur = i;
+        tcp_in_one(ip, t, len);
+        cur = save;
+        return;
+    }
+}
+static void tcp_in_one(ip_t *ip, tcp_t *t, int len) {
+    (void)ip;
     int hl = (t->off >> 4) * 4;
     uint8_t *data = (uint8_t *)t + hl;
     int dl = len - hl;
@@ -377,7 +420,10 @@ static void tcp_in(ip_t *ip, tcp_t *t, int len) {
     }
     if (t->flags & 0x10) if ((int32_t)(ack - tc.snd_una) > 0) tc.snd_una = ack;
     if (dl > 0) {
-        if (seq == tc.rcv_nxt) {
+        if (seq == tc.rcv_nxt && tc.len + dl > tc.max && tc.rd > 0) {      /* place libérable en tête */
+            memmove(tc.buf, tc.buf + tc.rd, tc.len - tc.rd); tc.len -= tc.rd; tc.rd = 0;
+        }
+        if (seq == tc.rcv_nxt && tc.len + dl <= tc.max) {
             if (tc.len + dl > tc.cap && tc.cap < tc.max) {
                 int nc = tc.cap * 2; while (nc < tc.len + dl) nc *= 2;
                 if (nc > tc.max) nc = tc.max;
@@ -551,7 +597,14 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
     return false;
 }
 
+static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
+    int prev = tcp_use(0);                       /* le navigateur utilise toujours la connexion 0 */
+    bool ok = http_get_slot(host, port, path, https, r);
+    tcp_use(prev);
+    return ok;
+}
+static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
     if (net.avion) { strcpy(r->error, "Mode avion activé."); return false; }
@@ -559,11 +612,13 @@ bool http_get(const char *host, uint16_t port, const char *path, bool https, htt
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }
     if (https && !tls_handshake(host, r->error, sizeof r->error)) { tcp_close(); return false; }
-    char req[1024];
+    char req[1400], cookie[300] = "";
+    if (http_cookie && http_cookie[0]) snprintf(cookie, sizeof cookie, "Cookie: %s\r\n", http_cookie);
     int n = snprintf(req, sizeof req,
-        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (compatible; BTOS-Navigateur/0.3)\r\n"
+        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\n"
         "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8\r\n"
-        "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\nConnection: close\r\n\r\n", path, host);
+        "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\n%sConnection: close\r\n\r\n",
+        path, host, http_ua && http_ua[0] ? http_ua : "Mozilla/5.0 (compatible; BTOS-Navigateur/0.5)", cookie);
     bool sent = https ? tls_write(req, n) : tcp_send(req, n);
     if (!sent) { strcpy(r->error, "Connexion interrompue."); tcp_close(); return false; }
     uint8_t *buf;

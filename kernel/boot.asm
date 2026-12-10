@@ -115,3 +115,22 @@ isr_table:
 %endrep
 
 section .note.GNU-stack noalloc noexec nowrite progbits
+
+; ---------------------------------------------------------------- exécution sur une autre pile
+; void call_on_stack(void (*fn)(void *), void *arg, void *stack_top)
+; (le moteur JavaScript est récursif : il tourne sur sa propre grande pile)
+section .text
+global call_on_stack
+call_on_stack:
+    push ebp
+    mov ebp, esp
+    mov eax, [ebp + 8]
+    mov ecx, [ebp + 12]
+    mov edx, [ebp + 16]
+    and edx, 0xFFFFFFF0
+    mov esp, edx
+    push ecx
+    call eax
+    mov esp, ebp
+    pop ebp
+    ret

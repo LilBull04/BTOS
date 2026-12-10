@@ -26,11 +26,18 @@ bool tcp_connect(uint32_t ip, uint16_t port);
 bool tcp_send(const void *data, int len);
 int  tcp_recv_all(uint8_t **out, int max, int timeout_ms);   /* lit jusqu'à la fermeture ; renvoie la taille */
 int  tcp_read(uint8_t *dst, int max, int timeout_ms);
+int  tcp_use(int slot);            /* choisit la connexion courante (0 = navigateur) ; renvoie l'ancienne */
+int  tcp_avail(void);
+bool tcp_alive(void);
+bool tcp_closed_by_peer(void);
+void tcp_set_max(int max);
+bool tcp_take(uint8_t *dst, int n);  /* non bloquant */
 bool tcp_read_exact(uint8_t *dst, int n, int timeout_ms);
 void tcp_close(void);
 
 /* HTTP */
 typedef struct { int status; char location[512]; char ctype[64]; uint8_t *body; int len; char error[128]; } http_resp_t;
+extern const char *http_cookie, *http_ua;   /* en-têtes facultatifs pour la prochaine requête */
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 
 /* attente « active » qui garde l'interface réactive pendant les opérations réseau */

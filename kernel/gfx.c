@@ -273,8 +273,13 @@ int utf8_next(const char **pp) {
         if (cp == 0x2014 || cp == 0x2013) return '-';
         if (cp == 0x2022) return 0xB7;
         if (cp == 0x2026) return '.';
+        if (cp == 0x201C || cp == 0x201D) return '"';
+        if (cp == 0x2018) return '\'';
+        if (cp == 0x2192) return '>';
+        if (cp == 0x20AC) return 0xA4;
         return '?';
     }
+    if ((c & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) { *pp += 4; return '?'; }   /* émojis */
     *pp += 1;
     return c;                          /* octet Latin-1 brut */
 }
