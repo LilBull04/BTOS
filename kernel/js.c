@@ -45,7 +45,7 @@ struct js {
     void **catch_jmp; val thrown;
     env *global;
     jobj *obj_proto, *arr_proto, *fun_proto, *str_proto, *num_proto;
-    int steps, depth;
+    int steps, depth, max_steps;
     char err[200];
     jobj *timers;
 };
@@ -1348,7 +1348,7 @@ static int eval_args(js_t *j, node *call_node, env *e, val **out) {
 static val make_class(js_t *j, node *c, env *e);
 
 static val eval(js_t *j, node *n, env *e) {
-    if (++j->steps > 8000000) { snprintf(j->err, sizeof j->err, "Script arrêté : trop long (boucle infinie ?)"); fatal(j, 0); }
+    if (++j->steps > j->max_steps) { snprintf(j->err, sizeof j->err, "Script arrêté : trop long (boucle infinie ?)"); fatal(j, 0); }
     switch (n->type) {
     case N_NUM: return num(n->num);
     case N_STR: return strv(n->str);
@@ -1961,6 +1961,30 @@ static val g_parseFloat(js_t *j, val self, val *a, int n, jobj *fn) {
     while (e > 0) { double v = str_to_num(s->d, e, true); if (v == v) return num(v); e--; }
     return num(0.0 / 0.0);
 }
+static val g_encodeURI(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    jstr *s = to_str(j, ARG(0));
+    static const char hex[] = "0123456789ABCDEF";
+    char *b = kmalloc(s->len * 3 + 1); int k = 0;
+    for (int i = 0; i < s->len; i++) {
+        uint8_t c = s->d[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr_c("-_.!~*'()", c)) b[k++] = c;
+        else { b[k++] = '%'; b[k++] = hex[c >> 4]; b[k++] = hex[c & 15]; }
+    }
+    jstr *r = mkstr(j, b, k); kfree(b);
+    return strv(r);
+}
+static val g_decodeURI(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    jstr *s = to_str(j, ARG(0));
+    char *b = kmalloc(s->len + 1); int k = 0;
+    for (int i = 0; i < s->len; i++) {
+        if (s->d[i] == '%' && i + 2 < s->len && hexv(s->d[i + 1]) >= 0 && hexv(s->d[i + 2]) >= 0) { b[k++] = hexv(s->d[i + 1]) * 16 + hexv(s->d[i + 2]); i += 2; }
+        else b[k++] = s->d[i];
+    }
+    jstr *r = mkstr(j, b, k); kfree(b);
+    return strv(r);
+}
 static val g_isNaN(js_t *j, val self, val *a, int n, jobj *fn) { (void)self; (void)fn; double v = to_num(j, ARG(0)); return boolv(v != v); }
 static val g_isFinite(js_t *j, val self, val *a, int n, jobj *fn) { (void)self; (void)fn; double v = to_num(j, ARG(0)); return boolv(v == v && v != 1.0 / 0.0 && v != -1.0 / 0.0); }
 static val g_String(js_t *j, val self, val *a, int n, jobj *fn) { (void)self; (void)fn; return strv(n ? to_str(j, a[0]) : cstr(j, "")); }
@@ -2428,6 +2452,7 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     j->arena = kmalloc(arena);
     if (!j->arena) { kfree(j); return 0; }
     j->size = arena;
+    j->max_steps = 8000000;
     if (host) j->host = *host;
     j->jmp_ok = true;
     if (__builtin_setjmp(j->jmp)) { j->jmp_ok = false; return j; }   /* mémoire insuffisante à l'initialisation */
@@ -2483,6 +2508,7 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     defn(j, json, "stringify", j_stringify); defn(j, json, "parse", j_parse);
 
     defg(j, "parseInt", g_parseInt); defg(j, "parseFloat", g_parseFloat);
+    defg(j, "encodeURIComponent", g_encodeURI); defg(j, "decodeURIComponent", g_decodeURI);
     defg(j, "isNaN", g_isNaN); defg(j, "isFinite", g_isFinite);
     defg(j, "alert", g_alert);
     defg(j, "setTimeout", g_timeout); defg(j, "setInterval", g_timeout); defg(j, "requestAnimationFrame", g_timeout);
@@ -2540,6 +2566,7 @@ js_t *js_new(size_t arena, const js_host_t *host) {
 
 void js_free(js_t *j) { if (j) { kfree(j->arena); kfree(j); } }
 int js_steps(js_t *j) { return j->steps; }
+void js_set_limit(js_t *j, int steps) { j->max_steps = steps; }
 
 bool js_run(js_t *j, const char *src, int len, char *result, int rmax, char *err, int emax) {
     if (result && rmax) result[0] = 0;

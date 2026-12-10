@@ -5,6 +5,7 @@
 #include "tls.h"
 
 net_info_t net;
+const char *http_cookie, *http_ua;
 void (*net_idle)(void);
 
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
@@ -531,11 +532,13 @@ bool http_get(const char *host, uint16_t port, const char *path, bool https, htt
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }
     if (https && !tls_handshake(host, r->error, sizeof r->error)) { tcp_close(); return false; }
-    char req[1024];
+    char req[1400], cookie[300] = "";
+    if (http_cookie && http_cookie[0]) snprintf(cookie, sizeof cookie, "Cookie: %s\r\n", http_cookie);
     int n = snprintf(req, sizeof req,
-        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (compatible; BTOS-Navigateur/0.3)\r\n"
+        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\n"
         "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8\r\n"
-        "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\nConnection: close\r\n\r\n", path, host);
+        "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\n%sConnection: close\r\n\r\n",
+        path, host, http_ua && http_ua[0] ? http_ua : "Mozilla/5.0 (compatible; BTOS-Navigateur/0.5)", cookie);
     bool sent = https ? tls_write(req, n) : tcp_send(req, n);
     if (!sent) { strcpy(r->error, "Connexion interrompue."); tcp_close(); return false; }
     uint8_t *buf;

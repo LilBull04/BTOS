@@ -7,6 +7,7 @@
 #include "jpeg.h"
 #include "js.h"
 #include "jsrun.h"
+#include "vfs.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -59,6 +60,7 @@ static const char *home_html =
     "<li><a href=\"http://frogfind.com\">FrogFind</a> : moteur de recherche conçu pour les navigateurs légers</li>"
     "<li><a href=\"http://68k.news\">68k.news</a> : l'actualité du jour, en version légère</li>"
     "<li><a href=\"http://neverssl.com\">neverssl.com</a> : page de test sans chiffrement</li>"
+    "<li><a href=\"https://www.youtube.com/\">YouTube</a> : affiché par le moteur JavaScript de BTOS (tapez « yt » suivi de mots-clés pour chercher)</li>"
     "<li><a href=\"https://fr.wikipedia.org\">Wikipédia</a> : l'encyclopédie libre (https)</li>"
     "<li><a href=\"https://lite.duckduckgo.com/lite/\">DuckDuckGo Lite</a> : moteur de recherche, version légère (https)</li>"
     "<li><a href=\"https://text.npr.org\">text.npr.org</a> : actualités en version texte (https)</li>"
@@ -771,6 +773,78 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
     return res;
 }
 
+/* ================================================================ YouTube
+ * Les pages YouTube contiennent leurs données dans un script « var ytInitialData = {...}; ».
+ * Le moteur JavaScript de BTOS exécute ces données, puis le script /Systeme/youtube.js qui construit la page. */
+static bool is_youtube(const char *host) {
+    return !stricmp(host, "youtube.com") || !stricmp(host, "www.youtube.com") || !stricmp(host, "m.youtube.com") || !stricmp(host, "youtu.be");
+}
+
+/* extrait l'objet littéral qui suit « name = » (accolades équilibrées, chaînes respectées) */
+static bool extract_obj(const char *h, int len, const char *name, int *start, int *end) {
+    int nl = strlen(name);
+    for (int i = 0; i + nl + 4 < len; i++) {
+        if (strncmp(h + i, name, nl)) continue;
+        int k = i + nl;
+        if (h[k] == '"' || h[k] == '\'') k++;
+        if (h[k] == ']') k++;
+        while (k < len && h[k] == ' ') k++;
+        if (h[k] != '=') continue;
+        k++;
+        while (k < len && h[k] == ' ') k++;
+        if (h[k] != '{') continue;
+        int depth = 0; char q = 0;
+        for (int x = k; x < len; x++) {
+            char c = h[x];
+            if (q) { if (c == '\\') x++; else if (c == q) q = 0; continue; }
+            if (c == '"' || c == '\'') q = c;
+            else if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) { *start = k; *end = x + 1; return true; }
+        }
+        return false;
+    }
+    return false;
+}
+
+static char *youtube_page(window_t *w, browser_t *b, const char *html, int len, int *outlen, char *err, int emax) {
+    vfs_file_t *rf = vfs_find("/Systeme/youtube.js");
+    if (!rf) { snprintf(err, emax, "script /Systeme/youtube.js introuvable"); return 0; }
+    static const char *names[] = { "ytInitialData", "ytInitialPlayerResponse" };
+    int total = rf->size + 64, s[2] = {0}, e[2] = {0};
+    bool have[2];
+    for (int i = 0; i < 2; i++) { have[i] = extract_obj(html, len, names[i], &s[i], &e[i]); if (have[i]) total += e[i] - s[i] + 64; }
+    if (!have[0] && !have[1]) { snprintf(err, emax, "données YouTube introuvables dans la page"); return 0; }
+    char *src = kmalloc(total); int n = 0;
+    for (int i = 0; i < 2; i++) if (have[i]) {
+        n += snprintf(src + n, total - n, "var %s = ", names[i]);
+        memcpy(src + n, html + s[i], e[i] - s[i]); n += e[i] - s[i];
+        src[n++] = ';'; src[n++] = '\n';
+    }
+    memcpy(src + n, rf->data, rf->size); n += rf->size;
+    snprintf(b->status, sizeof b->status, "Le moteur JavaScript lit les données YouTube (%d Ko)...", n / 1024);
+    wm_dirty(); wm_pump();
+    if (!wm_alive(w)) { kfree(src); return 0; }
+    page_ctx_t *pc = kcalloc(sizeof *pc);
+    js_host_t h; memset(&h, 0, sizeof h);
+    h.ud = pc; h.write = pg_write; h.print = pg_print; h.alert = pg_alert;
+    js_t *js = js_new(80u << 20, &h);
+    char *out = 0;
+    if (!js) snprintf(err, emax, "mémoire insuffisante (lancez QEMU avec -m 512)");
+    else {
+        js_set_limit(js, 60000000);
+        uint32_t t0 = ticks;
+        if (kjs_run(js, src, n, 0, 0, err, emax) && pc->olen) {
+            out = pc->out; pc->out = 0; *outlen = pc->olen;
+            snprintf(b->js_status, sizeof b->js_status, "YouTube affiché par le moteur JavaScript de BTOS (%d,%d s)",
+                     (ticks - t0) / 100, (ticks - t0) / 10 % 10);
+        } else if (!err[0]) snprintf(err, emax, "le script d'affichage n'a rien produit");
+        js_free(js);
+    }
+    if (pc->out) kfree(pc->out);
+    kfree(pc); kfree(src);
+    return out;
+}
+
 static void navigate(window_t *w, const char *input, bool push);
 
 static void load(window_t *w, const char *url_in) {
@@ -798,7 +872,12 @@ static void load(window_t *w, const char *url_in) {
         wm_dirty(); wm_pump();
         uint32_t t0 = ticks;
         http_resp_t r;
+        if (is_youtube(host)) {                     /* refus des cookies facultatifs (bannière de consentement) */
+            http_cookie = "SOCS=CAI; CONSENT=PENDING+987";
+            http_ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 BTOS/0.5";
+        }
         bool ok = http_get(host, port, path, https, &r);
+        http_cookie = http_ua = 0;
         if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
         if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, https ? url : 0); strcpy(b->status, "Erreur"); break; }
         b->secure = https;
@@ -836,7 +915,18 @@ static void load(window_t *w, const char *url_in) {
             /* exécution du JavaScript de la page */
             b->js_status[0] = 0;
             int jl = 0;
-            char *jh = scripts ? run_page_scripts(w, b, (char *)r.body, r.len, &jl) : 0;
+            char *jh = 0;
+            if (strstr((char *)r.body, "ytInitialData")) {
+                char yerr[200] = "";
+                jh = youtube_page(w, b, (char *)r.body, r.len, &jl, yerr, sizeof yerr);
+                if (!wm_alive(w)) { if (jh) kfree(jh); kfree(r.body); return; }
+                if (!jh) snprintf(b->js_status, sizeof b->js_status, "YouTube : %s", yerr);
+                else { set_html(b, jh, jl); kfree(jh); kfree(r.body);
+                       snprintf(b->status, sizeof b->status, "%s", b->js_status);
+                       strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
+                       break; }
+            }
+            if (!jh && scripts && !b->js_status[0]) jh = run_page_scripts(w, b, (char *)r.body, r.len, &jl);
             if (!wm_alive(w)) { if (jh) kfree(jh); kfree(r.body); return; }
             const char *ph = jh ? jh : (char *)r.body; int plen = jh ? jl : r.len;
             int text2, scripts2;
@@ -864,7 +954,7 @@ static void load_images(window_t *w) {
     layout(b, wm_client(w).w);            /* la mise en page repère les balises <img> */
     b->img_loading = true;
     b->pending[0] = 0;
-    int done = 0;
+    int done = 0, good = 0;
     for (int i = 0; i < b->nimgs && b->gen == gen && !b->pending[0]; i++) {
         img_t *im = &b->imgs[i];
         if (im->state != IMG_WAIT) continue;
@@ -880,7 +970,7 @@ static void load_images(window_t *w) {
         if (ok && r.status == 200 && r.len > 4 && r.body[0] == 0xFF && r.body[1] == 0xD8) {
             int iw, ih;
             uint32_t *px = jpeg_decode(r.body, r.len, &iw, &ih);
-            if (px) { im->px = px; im->nw = iw; im->nh = ih; im->state = IMG_OK; }
+            if (px) { im->px = px; im->nw = iw; im->nh = ih; im->state = IMG_OK; good++; }
         }
         if (ok) kfree(r.body);
         done++;
@@ -888,7 +978,10 @@ static void load_images(window_t *w) {
         wm_dirty();
     }
     b->img_loading = false;
-    if (b->gen == gen && done) snprintf(b->status, sizeof b->status, "Terminé - %d image%s chargée%s", done, done > 1 ? "s" : "", done > 1 ? "s" : "");
+    if (b->gen == gen && done) {
+        if (good == done) snprintf(b->status, sizeof b->status, "Terminé - %d image%s chargée%s", good, good > 1 ? "s" : "", good > 1 ? "s" : "");
+        else snprintf(b->status, sizeof b->status, "Terminé - %d image%s sur %d (les autres sont indisponibles ou dans un format pas encore pris en charge)", good, good > 1 ? "s" : "", done);
+    }
     if (b->pending[0]) {
         char u[512]; strncpy(u, b->pending, sizeof u);
         b->pending[0] = 0;
@@ -911,7 +1004,17 @@ static void navigate(window_t *w, const char *input, bool push) {
     if (!*input) return;
     bool has_space = false, has_dot = false;
     for (const char *c = input; *c; c++) { if (*c == ' ') has_space = true; if (*c == '.') has_dot = true; }
+    char cur_host[256] = ""; int cur_port; char cur_path[400]; bool cur_https;
+    url_split(b->url, cur_host, &cur_port, cur_path, &cur_https);
+    bool yt_prefix = !strnicmp(input, "yt ", 3) || !strnicmp(input, "youtube ", 8);
     if (starts(input, "http://") || starts(input, "https://") || starts(input, "btos:")) strncpy(url, input, sizeof url);
+    else if (yt_prefix || ((has_space || !has_dot) && is_youtube(cur_host) && stricmp(input, "youtube"))) {   /* recherche YouTube */
+        const char *q = input;
+        if (yt_prefix) { while (*q && *q != ' ') q++; while (*q == ' ') q++; }
+        char enc[400]; url_encode(q, enc, sizeof enc);
+        snprintf(url, sizeof url, "https://www.youtube.com/results?search_query=%s", enc);
+    }
+    else if (!stricmp(input, "youtube")) strcpy(url, "https://www.youtube.com/");
     else if (has_space || !has_dot) {                       /* recherche */
         char enc[400]; url_encode(input, enc, sizeof enc);
         snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", enc);

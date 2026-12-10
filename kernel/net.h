@@ -30,6 +30,7 @@ void tcp_close(void);
 
 /* HTTP */
 typedef struct { int status; char location[512]; char ctype[64]; uint8_t *body; int len; char error[128]; } http_resp_t;
+extern const char *http_cookie, *http_ua;   /* en-têtes facultatifs pour la prochaine requête */
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 
 /* attente « active » qui garde l'interface réactive pendant les opérations réseau */

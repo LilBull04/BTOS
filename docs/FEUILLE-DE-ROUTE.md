@@ -23,6 +23,9 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 - [x] Moteur JavaScript écrit de zéro (console `js`, scripts des pages)
 - [x] Décodeur JPEG + images dans le navigateur
 
+## v0.5 « Écran » — fait
+- [x] YouTube affiché par le moteur JavaScript (recherche, miniatures, page vidéo, suggestions)
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|
@@ -34,7 +37,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | CSS de base (couleurs, marges, tailles) | | |
 | JavaScript : expressions régulières, Promise/async, Map/Set, getters/setters complets | LilBull04 (+ son Claude) | |
 | DOM complet (createElement, appendChild, événements) + CSS de base | | nécessaire pour les sites modernes |
-| Vidéo (H.264/VP9) + son | | pour YouTube |
+| Lecture vidéo YouTube : flux MP4 (H.264) + AAC, pilote son | | prochaine étape pour regarder les vidéos |
 | Pilote réseau Intel e1000 (VirtualBox, beaucoup de PC) | Nathan (+ son Claude) | |
 | Accélération graphique / OpenGL ou DirectX via notre couche Win32 | | prérequis pour les jeux |
 

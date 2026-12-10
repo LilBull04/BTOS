@@ -45,7 +45,7 @@ build/btos.iso: build/kernel.elf build/initrd.tar boot/grub.cfg
 	grub-mkrescue -o $@ build/iso 2>/dev/null
 
 run: build/btos.iso
-	qemu-system-i386 -cdrom $< -m 256M -serial stdio -k fr -nic user,model=rtl8139
+	qemu-system-i386 -cdrom $< -m 512M -serial stdio -k fr -nic user,model=rtl8139
 
 fonts:
 	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Medium.otf 14 ui14 > kernel/font_ui.h

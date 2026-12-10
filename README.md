@@ -6,7 +6,7 @@ de **vrais programmes Windows (.exe)**.
 
 ![Terminal lançant un .exe Windows](docs/captures/terminal-exe.png)
 
-## Ce qui marche déjà (v0.4 « Lumière »)
+## Ce qui marche déjà (v0.5 « Écran »)
 
 - **Noyau x86 32 bits** démarré par GRUB (Multiboot) : GDT, interruptions, minuterie, horloge.
 - **Pilotes** : clavier AZERTY (accents, touches mortes ^ et ¨) et QWERTY, souris PS/2, écran graphique 1024×768.
@@ -15,6 +15,7 @@ de **vrais programmes Windows (.exe)**.
 - **Réseau maison** : pilote de carte Realtek RTL8139, pile TCP/IP écrite de zéro (Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.1). Commandes `reseau` et `ping` (latence à la milliseconde, utile pour les jeux en ligne).
 - **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Les sites https s'ouvrent (cadenas orange : chiffré, certificat pas encore vérifié).
 - **Moteur JavaScript écrit de zéro** : variables, fonctions et fermetures, objets, tableaux, classes et héritage, déstructuration, gabarits, exceptions, JSON, Math… Il donne les mêmes résultats que Node.js sur nos tests (`tests/js/`). Console dans le Terminal (`js`) et scripts des pages web (`document.write`, `getElementById`, `alert`).
+- **YouTube** : le moteur JavaScript de BTOS exécute les données que YouTube place dans ses pages (`ytInitialData`), puis le script `/Systeme/youtube.js` construit la page : recherche (tapez `yt` suivi de mots-clés), miniatures, titres, chaînes, vues, page vidéo avec description et suggestions. La lecture des vidéos demandera un décodeur vidéo.
 - **Images JPEG** décodées par BTOS et affichées dans les pages (coins arrondis, cliquables).
 - **Navigateur web BTOS** : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
 - **Fluidité** : le curseur est dessiné directement à l'écran, un mouvement de souris ne recompose plus tout le bureau.
@@ -44,7 +45,7 @@ Sous Linux, WSL (Windows) ou macOS avec les outils suivants :
 sudo apt install build-essential nasm grub-pc-bin grub-common xorriso mtools qemu-system-x86 gcc-mingw-w64-i686
 
 make        # produit build/btos.iso
-make run    # lance l'ISO dans QEMU
+make run    # lance l'ISO dans QEMU (512 Mo de mémoire, réseau)
 ```
 
 L'ISO peut aussi être démarrée dans VirtualBox / VMware (type « Other 32-bit », 256 Mo de RAM)

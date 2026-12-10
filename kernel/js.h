@@ -26,3 +26,4 @@ void  js_free(js_t *j);
  * Si `result` n'est pas NULL, il reçoit la valeur de la dernière expression (pour la console). */
 bool  js_run(js_t *j, const char *src, int len, char *result, int rmax, char *err, int emax);
 int   js_steps(js_t *j);
+void  js_set_limit(js_t *j, int steps);     /* nombre maximal d'étapes par exécution */
