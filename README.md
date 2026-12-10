@@ -58,12 +58,16 @@ Le navigateur affiche YouTube dans une vue dessinée par BTOS : recherche, caté
 avec lecteur, description et suggestions. Les vidéos se lisent dans BTOS (le son viendra avec le pilote AC97).
 C'est **yt-dlp sur le PC** qui parle à YouTube, via une petite passerelle locale ; BTOS lit le résultat lui-même.
 
+Installation sur le PC, **une seule fois** :
+
 ```bash
-sh tools/passerelle-youtube.sh   # installe yt-dlp/ffmpeg la première fois, puis démarre la passerelle
-make run                         # dans un autre terminal
+sh tools/installer-pc.sh
 ```
 
-Dans BTOS : Navigateur → lien « YouTube », ou tapez `yt` suivi de mots-clés dans la barre d'adresse.
+Elle installe yt-dlp, fait démarrer la passerelle toute seule à chaque ouverture de session (127.0.0.1 seulement)
+et ajoute une icône **BTOS** sur le Bureau et dans le menu des applications (`--retirer` pour tout enlever).
+Ensuite : double-clic sur **BTOS**, puis sur **YouTube** (bureau ou dock de BTOS), et on tape sa recherche
+directement dans la barre YouTube.
 
 | Accueil | Page vidéo |
 |---|---|

@@ -899,7 +899,7 @@ static char *youtube_page(window_t *w, browser_t *b, const char *html, int len, 
 #define YT_HDR 58
 static void draw_img(surface_t *s, img_t *im, int x, int y, int w, int h, bool hover);
 typedef struct { char id[16], title[200], chan[80], views[40], dur[16]; int img; } ytcard_t;
-enum { H_CARD, H_CHIP, H_QUAL, H_PLAYER, H_LOGO, H_SEARCH };
+enum { H_CARD, H_CHIP, H_QUAL, H_PLAYER, H_LOGO, H_SEARCH, H_GO };
 typedef struct { rect_t r; int kind, arg; } ythit_t;
 struct ytpage {
     bool watch;
@@ -908,6 +908,7 @@ struct ytpage {
     char vid[16], title[200], chan[80], views[40], date[20], qual[16];
     char *desc; int desc_len;
     ythit_t hits[64]; int nhits;
+    char sq[120]; int sql; bool sfocus;   /* barre de recherche : texte tapé, curseur actif */
 };
 
 static const uint32_t YT_TXT = RGB(15, 15, 15), YT_GRIS = RGB(96, 96, 96), YT_PUCE = RGB(242, 242, 242), YT_ROUGE = RGB(255, 0, 0);
@@ -950,7 +951,12 @@ static void yt_parse(browser_t *b, const char *d, int len) {
         if (e - p >= 2 && p[1] == '\t') {
             char k = p[0];
             if (k == 'T') { yt_field(p, e, 1, b->title, sizeof b->title); }
-            else if (k == 'Q') { yt_field(p, e, 1, y->query, sizeof y->query); }
+            else if (k == 'Q') {
+                yt_field(p, e, 1, y->query, sizeof y->query);
+                bool cat = false;
+                for (int i = 1; i < YT_NCATS; i++) if (!stricmp(y->query, yt_cats[i])) cat = true;
+                if (!cat) { strncpy(y->sq, y->query, sizeof y->sq - 1); y->sql = strlen(y->sq); }
+            }
             else if (k == 'V' && y->ncards < YT_MAX) {
                 ytcard_t *c = &y->cards[y->ncards++];
                 yt_field(p, e, 1, c->id, sizeof c->id);
@@ -1207,26 +1213,64 @@ static void yt_render(browser_t *b, surface_t *s, rect_t pr) {
         int sw2 = pr.w - 260; if (sw2 > 540) sw2 = 540; if (sw2 < 160) sw2 = 160;
         int sx = pr.x + (pr.w - sw2) / 2 + 40; if (sx < pr.x + 150) sx = pr.x + 150;
         int sy = pr.y + 11;
-        fill_round(&hs, sx, sy, sw2, 36, 18, RGB(204, 204, 204));
+        fill_round(&hs, sx, sy, sw2, 36, 18, y->sfocus ? RGB(28, 98, 185) : RGB(204, 204, 204));
         fill_round(&hs, sx + 1, sy + 1, sw2 - 2, 34, 17, RGB(255, 255, 255));
         fill_round(&hs, sx + sw2 - 64, sy + 1, 63, 34, 17, RGB(248, 248, 248));
         fill_rect(&hs, sx + sw2 - 64, sy + 1, 1, 34, RGB(220, 220, 220));
         int mx = sx + sw2 - 36, my2 = sy + 16;              /* loupe */
         stroke_round(&hs, mx - 7, my2 - 7, 13, 13, 6, YT_TXT); stroke_round(&hs, mx - 6, my2 - 6, 11, 11, 5, YT_TXT);
         draw_line(&hs, mx + 4, my2 + 4, mx + 9, my2 + 9, YT_TXT); draw_line(&hs, mx + 5, my2 + 4, mx + 10, my2 + 9, YT_TXT);
-        const char *q = y->query[0] && !y->watch ? y->query : "Rechercher";
+        const char *q = y->sql || y->sfocus ? y->sq : "Rechercher";
         surface_t ts = hs; set_clip(&ts, (rect_t){ sx + 16, sy, sw2 - 90, 36 });
-        draw_text(&ts, font_ui, sx + 18, sy + (36 - font_ui->height) / 2, q, y->query[0] && !y->watch ? YT_TXT : RGB(130, 130, 130));
+        int tw = text_width(font_ui, q), tx0 = sx + 18;
+        if (tw > sw2 - 96) tx0 -= tw - (sw2 - 96);          /* texte long : on voit la fin */
+        draw_text(&ts, font_ui, tx0, sy + (36 - font_ui->height) / 2, q, y->sql || y->sfocus ? YT_TXT : RGB(130, 130, 130));
+        if (y->sfocus) fill_rect(&ts, tx0 + (y->sql ? tw : 0) + 1, sy + 9, 2, 18, RGB(28, 98, 185));
     }
     {   /* zones cliquables de l'en-tête : coordonnées négatives = fixes (non défilées) */
         int sw2 = w - 260; if (sw2 > 540) sw2 = 540; if (sw2 < 160) sw2 = 160;
         int sx = (w - sw2) / 2 + 40; if (sx < 150) sx = 150;
         yt_hit(y, 10, -YT_HDR, 130, YT_HDR, H_LOGO, 0);
-        yt_hit(y, sx, -YT_HDR, sw2, YT_HDR, H_SEARCH, 0);
+        yt_hit(y, sx + sw2 - 64, -YT_HDR, 64, YT_HDR, H_GO, 0);
+        yt_hit(y, sx, -YT_HDR, sw2 - 64, YT_HDR, H_SEARCH, 0);
     }
 }
 
 static void navigate(window_t *w, const char *input, bool push);
+
+static void yt_search(window_t *w, browser_t *b) {
+    ytpage_t *y = b->yt;
+    if (!y->sql) return;
+    char enc[400], u[512];
+    url_encode(y->sq, enc, sizeof enc);
+    snprintf(u, sizeof u, "https://www.youtube.com/results?search_query=%s", enc);
+    y->sfocus = false;
+    navigate(w, u, true);
+}
+
+/* touche tapée dans la barre de recherche YouTube ; vrai si traitée */
+static bool yt_key(window_t *w, browser_t *b, int k) {
+    ytpage_t *y = b->yt;
+    if (!y->sfocus) {                               /* taper une lettre commence une recherche */
+        if (k <= 32 || k >= 256) return false;
+        y->sfocus = true; y->sql = 0; y->sq[0] = 0;
+    }
+    if (k == '\n') { yt_search(w, b); return true; }
+    if (k == 27) { y->sfocus = false; return true; }
+    if (k == '\b') {
+        while (y->sql > 0 && ((uint8_t)y->sq[y->sql - 1] & 0xC0) == 0x80) y->sql--;
+        if (y->sql) y->sql--;
+        y->sq[y->sql] = 0;
+        return true;
+    }
+    if (k >= 32 && k < 256 && y->sql < (int)sizeof y->sq - 3) {
+        if (k < 0x80) y->sq[y->sql++] = k;
+        else { y->sq[y->sql++] = 0xC0 | (k >> 6); y->sq[y->sql++] = 0x80 | (k & 0x3F); }
+        y->sq[y->sql] = 0;
+        return true;
+    }
+    return k >= 32 && k < 256;
+}
 
 /* clic dans la vue YouTube (x, y relatifs à la zone client) ; vrai si traité */
 static bool yt_click(window_t *w, browser_t *b, rect_t pr, int x, int y) {
@@ -1235,6 +1279,7 @@ static bool yt_click(window_t *w, browser_t *b, rect_t pr, int x, int y) {
     int rx = x - pr.x;
     bool in_hdr = y < pr.y + YT_HDR;
     int ry = in_hdr ? y - pr.y - YT_HDR : y - pr.y - YT_HDR + b->scroll;
+    yp->sfocus = false;
     for (int i = 0; i < yp->nhits; i++) {
         ythit_t *h = &yp->hits[i];
         if ((h->r.y < 0) != in_hdr) continue;
@@ -1253,9 +1298,13 @@ static bool yt_click(window_t *w, browser_t *b, rect_t pr, int x, int y) {
                 navigate(w, u, true);
             }
             return true;
-        case H_SEARCH:                                  /* la recherche se tape dans la barre d'adresse */
-            b->addr_focus = true; b->addr_fresh = false; b->addr[0] = 0; b->addr_len = 0;
-            strcpy(b->status, "Tapez votre recherche YouTube puis Entrée");
+        case H_SEARCH:
+            yp->sfocus = true;
+            strcpy(b->status, "Tapez votre recherche puis Entrée");
+            return true;
+        case H_GO:
+            if (yp->sql) yt_search(w, b);
+            else yp->sfocus = true;
             return true;
         }
     }
@@ -1705,6 +1754,7 @@ static void browser_key(window_t *w, int k) {
         }
         return;
     }
+    if (b->yt && yt_key(w, b, k)) return;             /* recherche YouTube tapée directement */
     if (k == KEY_DOWN) b->scroll += 40;
     else if (k == KEY_UP) b->scroll -= 40;
     else if (k == ' ') b->scroll += 300;
@@ -1721,6 +1771,12 @@ static void browser_close(window_t *w) {
     browser_t *b = w->data;
     if (b && b->vid) { video_close(b->vid); b->vid = 0; }
     if (b) yt_free(b);
+}
+
+window_t *app_youtube(void) {
+    window_t *w = app_browser("https://www.youtube.com/");
+    if (wm_alive(w)) w->icon = ICON_YOUTUBE;
+    return w;
 }
 
 window_t *app_browser(const char *url) {

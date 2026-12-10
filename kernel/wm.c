@@ -180,6 +180,15 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         fill_rect(s, cx - r * 85 / 100, cy + r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
         break;
     }
+    case ICON_YOUTUBE: {                    /* rectangle rouge arrondi + triangle « lecture » */
+        icon_base(s, x, y, sz, RGB(255, 72, 72), RGB(200, 0, 0));
+        int cx = x + u * 54 / 100, cy = y + u / 2, h = u * 34 / 100;
+        for (int k = 0; k < h; k++) {               /* triangle pointe à droite */
+            int half = (h - k) / 2;
+            fill_rect(s, cx - h / 2 + k, cy - half, 1, 2 * half + 1, RGB(255, 255, 255));
+        }
+        break;
+    }
     case ICON_REMOTE: {                     /* écran + flèche : affichage d'un autre ordinateur */
         icon_base(s, x, y, sz, RGB(255, 120, 120), RGB(210, 50, 80));
         fill_round(s, x + u * 18 / 100, y + u * 24 / 100, u * 64 / 100, u * 42 / 100, u / 16 + 1, RGBA(255, 255, 255, 240));
@@ -339,6 +348,7 @@ static const launcher_t desk_items[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "Chrome distant", ICON_REMOTE, "app:remote" },
     { "BTIA", ICON_AI, "app:ai" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -349,16 +359,18 @@ static const launcher_t desk_items[] = {
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "BTIA", ICON_AI, "app:ai" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
-#define NPIN 6
+#define NPIN 7
 static const launcher_t menu_items[] = {
     { "BTIA (IA locale)", ICON_AI, "app:ai" },
     { "Navigateur web", ICON_BROWSER, "app:browser" },
-    { "Écran distant (vrai YouTube)", ICON_REMOTE, "app:remote" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },
+    { "Chrome distant (écran du PC)", ICON_REMOTE, "app:remote" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -366,7 +378,7 @@ static const launcher_t menu_items[] = {
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
     { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 9
+#define NMENU 10
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -374,6 +386,7 @@ static void launch(const char *t) {
     else if (!strcmp(t, "app:notes")) app_notes(0);
     else if (!strcmp(t, "app:about")) app_about();
     else if (!strcmp(t, "app:browser")) app_browser(0);
+    else if (!strcmp(t, "app:youtube")) app_youtube();
     else if (!strcmp(t, "app:remote")) app_remote(0);
     else if (!strcmp(t, "app:ai")) app_ai();
     else open_path(t, 0);
