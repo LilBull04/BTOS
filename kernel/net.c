@@ -2,6 +2,7 @@
  * Pilote : Realtek RTL8139 (carte réseau standard, émulée par QEMU/VirtualBox).
  * Protocoles : Ethernet, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP (client), HTTP/1.1. */
 #include "net.h"
+#include "tls.h"
 
 net_info_t net;
 void (*net_idle)(void);
@@ -329,7 +330,7 @@ static struct {
     int state; uint32_t rip; uint16_t rport, lport;
     uint32_t snd_nxt, snd_una, rcv_nxt;
     bool fin, rst;
-    uint8_t *buf; int len, cap, max;
+    uint8_t *buf; int len, cap, max, rd;
 } tc;
 
 static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq) {
@@ -391,7 +392,7 @@ bool tcp_connect(uint32_t ip, uint16_t port) {
     static uint16_t eph = 49152;
     tc.rip = ip; tc.rport = port; tc.lport = eph++; if (eph > 65000) eph = 49152;
     tc.snd_nxt = now_ms() * 2654435761u; tc.snd_una = tc.snd_nxt;
-    tc.fin = tc.rst = false; tc.len = 0;
+    tc.fin = tc.rst = false; tc.len = 0; tc.rd = 0;
     tc.cap = 65536; tc.max = 4 << 20; tc.buf = kmalloc(tc.cap + 1);
     tc.state = T_SYN_SENT;
     for (int tries = 0; tries < 3 && tc.state == T_SYN_SENT; tries++) {
@@ -417,6 +418,28 @@ bool tcp_send(const void *data, int len) {
         }
         if (tc.rst) return false;
         p += n; len -= n;
+    }
+    return true;
+}
+
+/* lecture progressive (utilisée par TLS) : attend au moins 1 octet ; 0 = connexion fermée ou délai dépassé */
+int tcp_read(uint8_t *dst, int max, int timeout_ms) {
+    uint32_t t0 = now_ms();
+    while (tc.len == tc.rd && !tc.fin && !tc.rst && tc.state == T_EST && (int32_t)(now_ms() - t0) < timeout_ms) idle();
+    int n = tc.len - tc.rd;
+    if (n > max) n = max;
+    if (n <= 0) return 0;
+    memcpy(dst, tc.buf + tc.rd, n);
+    tc.rd += n;
+    if (tc.rd == tc.len) tc.rd = tc.len = 0;
+    return n;
+}
+
+bool tcp_read_exact(uint8_t *dst, int n, int timeout_ms) {
+    while (n > 0) {
+        int k = tcp_read(dst, n, timeout_ms);
+        if (k <= 0) return false;
+        dst += k; n -= k;
     }
     return true;
 }
@@ -501,20 +524,24 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
     return false;
 }
 
-bool http_get(const char *host, uint16_t port, const char *path, http_resp_t *r) {
+bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
     if (!net.configured) { strcpy(r->error, "Pas de connexion réseau."); return false; }
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }
+    if (https && !tls_handshake(host, r->error, sizeof r->error)) { tcp_close(); return false; }
     char req[1024];
     int n = snprintf(req, sizeof req,
-        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: BTOS-Navigateur/0.2\r\nAccept: text/html,text/plain,*/*\r\n"
-        "Accept-Encoding: identity\r\nAccept-Language: fr,en\r\nConnection: close\r\n\r\n", path, host);
-    if (!tcp_send(req, n)) { strcpy(r->error, "Connexion interrompue."); tcp_close(); return false; }
+        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (compatible; BTOS-Navigateur/0.3)\r\n"
+        "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8\r\n"
+        "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\nConnection: close\r\n\r\n", path, host);
+    bool sent = https ? tls_write(req, n) : tcp_send(req, n);
+    if (!sent) { strcpy(r->error, "Connexion interrompue."); tcp_close(); return false; }
     uint8_t *buf;
-    int len = tcp_recv_all(&buf, 4 << 20, 8000);
+    int len = https ? tls_read_all(&buf, 4 << 20, 10000) : tcp_recv_all(&buf, 4 << 20, 8000);
     tcp_close();
+    if (!buf) { strcpy(r->error, "Connexion chiffrée interrompue."); return false; }
     int he = find(buf, len, "\r\n\r\n");
     if (len < 12 || he < 0 || memcmp(buf, "HTTP/", 5)) { kfree(buf); strcpy(r->error, "Réponse du serveur invalide."); return false; }
     buf[he + 2] = 0;

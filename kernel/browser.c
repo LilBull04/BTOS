@@ -3,6 +3,7 @@
  * (titres, paragraphes, listes, liens, texte préformaté), historique, molette. */
 #include "wm.h"
 #include "net.h"
+#include "tls.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -25,7 +26,7 @@ typedef struct {
     char addr[512]; int addr_len; bool addr_focus, addr_fresh;
     char hist[32][512]; int nhist, pos;
     int hover_link;
-    bool loading;
+    bool loading, secure;
     char status[160];
 } browser_t;
 
@@ -47,13 +48,18 @@ static const char *home_html =
     "<li><a href=\"http://frogfind.com\">FrogFind</a> : moteur de recherche conçu pour les navigateurs légers</li>"
     "<li><a href=\"http://68k.news\">68k.news</a> : l'actualité du jour, en version légère</li>"
     "<li><a href=\"http://neverssl.com\">neverssl.com</a> : page de test sans chiffrement</li>"
-    "<li><a href=\"http://example.com\">example.com</a> : la page d'exemple officielle du web</li>"
+    "<li><a href=\"https://fr.wikipedia.org\">Wikipédia</a> : l'encyclopédie libre (https)</li>"
+    "<li><a href=\"https://lite.duckduckgo.com/lite/\">DuckDuckGo Lite</a> : moteur de recherche, version légère (https)</li>"
+    "<li><a href=\"https://text.npr.org\">text.npr.org</a> : actualités en version texte (https)</li>"
+    "<li><a href=\"https://example.com\">example.com</a> : la page d'exemple officielle du web</li>"
     "<li><a href=\"http://textfiles.com\">textfiles.com</a> : archives de textes des années 80-90</li>"
     "</ul>"
     "<h2>Bon à savoir</h2>"
     "<ul>"
-    "<li>Les sites sécurisés (https) ne sont pas encore pris en charge : le chiffrement TLS est la prochaine étape.</li>"
-    "<li>Pas encore d'images ni de JavaScript : le texte et les liens s'affichent.</li>"
+    "<li>Les sites sécurisés (https) fonctionnent grâce au chiffrement TLS 1.3 de BTOS. Le cadenas est orange : "
+    "la connexion est chiffrée, mais l'identité du site n'est pas encore vérifiée. N'entrez pas de mot de passe.</li>"
+    "<li>Pas encore d'images ni de JavaScript : le texte et les liens s'affichent. Les sites très dynamiques "
+    "(YouTube, réseaux sociaux) restent donc presque vides.</li>"
     "<li>Raccourcis : molette ou flèches pour défiler, Retour arrière pour revenir en arrière.</li>"
     "</ul>";
 
@@ -73,13 +79,14 @@ static void url_encode(const char *s, char *out, int max) {
 }
 
 /* « http://hote:port/chemin » -> composants */
-static bool url_split(const char *url, char *host, int *port, char *path) {
-    if (!starts(url, "http://")) return false;
-    const char *p = url + 7;
+static bool url_split(const char *url, char *host, int *port, char *path, bool *https) {
+    *https = starts(url, "https://");
+    if (!starts(url, "http://") && !*https) return false;
+    const char *p = url + (*https ? 8 : 7);
     int i = 0;
     while (*p && *p != '/' && *p != ':' && *p != '?' && i < 250) host[i++] = *p++;
     host[i] = 0;
-    *port = 80;
+    *port = *https ? 443 : 80;
     if (*p == ':') { p++; *port = 0; while (*p >= '0' && *p <= '9') *port = *port * 10 + *p++ - '0'; }
     if (*p == '/') strncpy(path, p, 400);
     else snprintf(path, 400, "/%s", p);
@@ -117,9 +124,9 @@ static bool url_resolve(const char *base, const char *href, char *out, int max) 
     while (*href == ' ') href++;
     if (!*href || href[0] == '#' || starts(href, "javascript:") || starts(href, "mailto:")) return false;
     if (starts(href, "http://") || starts(href, "https://") || starts(href, "btos:")) { strncpy(out, href, max); return true; }
-    if (href[0] == '/' && href[1] == '/') { snprintf(out, max, "http:%s", href); return true; }
-    if (!starts(base, "http://")) return false;
-    const char *hs = base + 7, *he = hs;
+    if (href[0] == '/' && href[1] == '/') { snprintf(out, max, "%s:%s", starts(base, "https://") ? "https" : "http", href); return true; }
+    if (!starts(base, "http://") && !starts(base, "https://")) return false;
+    const char *hs = base + (starts(base, "https://") ? 8 : 7), *he = hs;
     while (*he && *he != '/' && *he != '?') he++;
     if (href[0] == '/') snprintf(out, max, "%.*s%s", (int)(he - base), base, href);
     else if (href[0] == '?') {
@@ -477,10 +484,10 @@ static void error_page(browser_t *b, const char *title, const char *msg, const c
         char enc[600]; url_encode(url, enc, sizeof enc);
         n += snprintf(h + n, sizeof h - n,
             "<h2>Que faire ?</h2><ul>"
-            "<li><a href=\"http://%s\">Essayer la version non chiffrée (http)</a> : certains sites la proposent encore.</li>"
+            "<li><a href=\"%s\">Réessayer</a></li>"
             "<li><a href=\"http://frogfind.com/read.php?a=%s\">Ouvrir une version simplifiée via FrogFind</a> "
             "(service externe qui récupère la page à votre place).</li>"
-            "<li><a href=\"btos:accueil\">Retour à l'accueil</a></li></ul>", url + 8, enc);
+            "<li><a href=\"btos:accueil\">Retour à l'accueil</a></li></ul>", url, enc);
     } else n += snprintf(h + n, sizeof h - n, "<p><a href=\"btos:accueil\">Retour à l'accueil</a></p>");
     set_html(b, h, n);
 }
@@ -498,12 +505,6 @@ static void load(window_t *w, const char *url_in) {
         strcpy(b->status, "Page interne");
         return;
     }
-    if (starts(url, "https://")) {
-        error_page(b, "Site sécurisé (HTTPS)", "Ce site utilise une connexion chiffrée (TLS). Le navigateur BTOS ne sait pas encore "
-                   "la déchiffrer : c'est la prochaine grande étape de la pile réseau.", url);
-        strcpy(b->status, "HTTPS pas encore pris en charge");
-        return;
-    }
     if (!net.configured) {
         error_page(b, "Pas de connexion", "Aucune connexion réseau n'est active. Vérifiez que la machine a une carte réseau "
                    "compatible (Realtek RTL8139) et un accès DHCP.", 0);
@@ -512,26 +513,20 @@ static void load(window_t *w, const char *url_in) {
     }
     b->loading = true;
     for (int hop = 0; hop < 6; hop++) {
-        char host[256], path[400]; int port;
-        if (!url_split(url, host, &port, path)) { error_page(b, "Adresse invalide", url, 0); break; }
-        snprintf(b->status, sizeof b->status, "Connexion à %s...", host);
+        char host[256], path[400]; int port; bool https;
+        if (!url_split(url, host, &port, path, &https)) { error_page(b, "Adresse invalide", url, 0); break; }
+        snprintf(b->status, sizeof b->status, https ? "Connexion chiffrée à %s..." : "Connexion à %s...", host);
         wm_dirty(); wm_pump();
         uint32_t t0 = ticks;
         http_resp_t r;
-        bool ok = http_get(host, port, path, &r);
+        bool ok = http_get(host, port, path, https, &r);
         if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
-        if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, 0); strcpy(b->status, "Erreur"); break; }
+        if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, https ? url : 0); strcpy(b->status, "Erreur"); break; }
+        b->secure = https;
         if (r.status >= 300 && r.status < 400 && r.location[0]) {
             char next[512];
             kfree(r.body);
             if (!url_resolve(url, r.location, next, sizeof next)) break;
-            if (starts(next, "https://")) {
-                error_page(b, "Site sécurisé (HTTPS)", "Ce site redirige vers une connexion chiffrée (TLS), que le navigateur "
-                           "BTOS ne sait pas encore ouvrir.", next);
-                strncpy(b->url, next, sizeof b->url);
-                strcpy(b->status, "Redirigé vers HTTPS");
-                break;
-            }
             strncpy(url, next, sizeof url);
             strncpy(b->url, url, sizeof b->url);
             continue;
@@ -549,7 +544,9 @@ static void load(window_t *w, const char *url_in) {
             set_html(b, (char *)r.body, r.len);
         } else set_html(b, (char *)r.body, r.len);
         kfree(r.body);
-        snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms", r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms);
+        if (https) snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - %s - certificat non vérifié",
+                            r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms, tls_info.cipher);
+        else snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - connexion non chiffrée", r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms);
         strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
         break;
     }
@@ -567,8 +564,8 @@ static void navigate(window_t *w, const char *input, bool push) {
     if (starts(input, "http://") || starts(input, "https://") || starts(input, "btos:")) strncpy(url, input, sizeof url);
     else if (has_space || !has_dot) {                       /* recherche */
         char enc[400]; url_encode(input, enc, sizeof enc);
-        snprintf(url, sizeof url, "http://frogfind.com/?q=%s", enc);
-    } else snprintf(url, sizeof url, "http://%s", input);
+        snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", enc);
+    } else snprintf(url, sizeof url, "https://%s", input);
     if (push) {
         if (b->pos < b->nhist - 1) b->nhist = b->pos + 1;
         if (b->nhist == 32) { memmove(b->hist[0], b->hist[1], 31 * 512); b->nhist--; }
@@ -624,8 +621,12 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     rect_t a = addr_rect(c); a.x += c.x; a.y += c.y;
     fill_round(s, a.x, a.y, a.w, a.h, 16, b->addr_focus ? RGBA(255, 255, 255, 245) : RGBA(255, 255, 255, 190));
     if (b->addr_focus) stroke_round(s, a.x, a.y, a.w, a.h, 16, ACC);
-    bool secure_hint = starts(b->addr, "btos:");
-    fill_circle(s, a.x + 18, a.y + 16, 5, secure_hint ? ACC : RGBA(20, 24, 40, 90));
+    if (starts(b->url, "https://") && b->secure && !b->addr_focus) {
+        /* cadenas orange : chiffré, mais certificat pas encore vérifié */
+        uint32_t lc = RGB(220, 140, 30);
+        stroke_round(s, a.x + 13, a.y + 7, 10, 11, 5, lc); stroke_round(s, a.x + 14, a.y + 8, 8, 10, 4, lc);
+        fill_round(s, a.x + 11, a.y + 13, 14, 11, 3, lc);
+    } else fill_circle(s, a.x + 18, a.y + 16, 5, starts(b->addr, "btos:") ? ACC : RGBA(20, 24, 40, 90));
     surface_t clip = *s; set_clip(&clip, (rect_t){ a.x + 30, a.y, a.w - 44, a.h });
     if (b->addr_focus && b->addr_fresh) {
         int tw = text_width(font_ui, b->addr);
