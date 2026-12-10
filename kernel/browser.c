@@ -9,6 +9,7 @@
 #include "jsrun.h"
 #include "vfs.h"
 #include "video.h"
+#include "css.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -16,8 +17,10 @@ static const uint32_t ACC = RGB(80, 120, 255);
 #define HOME "btos:accueil"
 
 /* ================================================================ structures */
-enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_VIDEO = 252, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
-typedef struct { int x, y; int off, len; uint8_t font; uint32_t color; int16_t link; int16_t w, h; } run_t;
+enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_BOX = 251, F_VIDEO = 252, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
+/* morceau de page positionné : texte, image, puce, filet, vidéo ou fond d'un bloc (F_BOX : w, h, couleur, len = arrondi) */
+typedef struct { int x, y; int off, len; uint8_t font, flags, radius; uint32_t color, bg; int16_t link; int16_t w, h; } run_t;
+enum { RF_NOUL = 1 };                         /* lien sans soulignement (text-decoration: none) */
 
 /* image d'une page : chargée après le texte */
 enum { IMG_WAIT, IMG_OK, IMG_FAIL };
@@ -45,6 +48,9 @@ typedef struct {
     char status[160];
     video_t *vid; char vsrc[512];         /* lecteur de la balise <video> (un seul par page) */
     ytpage_t *yt;                          /* page YouTube dessinée par BTOS (sinon nul) */
+    css_sheet_t *css;                      /* feuilles de style de la page (sinon : feuille par défaut) */
+    uint32_t page_bg;                      /* fond de <body> (0 = blanc) */
+    int css_files;
 } browser_t;
 
 static const font_t *fnt(int f) {
@@ -163,25 +169,41 @@ static bool url_resolve(const char *base, const char *href, char *out, int max) 
 }
 
 /* ================================================================ mise en page HTML */
+#define MAXD 256
+/* élément ouvert : son style et l'état de mise en page à restaurer à sa fermeture */
+typedef struct {
+    char tag[12];
+    css_style_t st;
+    int disp;                       /* affichage retenu (les enfants d'un conteneur flex passent en ligne) */
+    bool blocky;
+    int left, right, indent, link, list_depth;
+    bool link_css, no_ul;
+    uint32_t inline_bg, cur_bg; int inline_rad;
+    int box, mb, pb;                /* run du fond (ou -1), marge et retrait du bas */
+} frame_t;
+
 typedef struct {
     browser_t *b;
     int left, right, x, y, indent;
     int line_first;          /* premier run de la ligne courante */
-    int line_h;
     bool space, line_empty;
     int gap;                 /* espace vertical déjà ajouté (évite les doublons) */
-    int heading, bold, mono, pre, link;
+    int link; bool link_css, no_ul;
     int list_n[8]; int list_depth;
     char word[512]; int wlen;
-    uint32_t color;
+    frame_t *fr; css_node_t *nodes; int depth;
+    css_style_t root;
+    const css_style_t *st;   /* style courant (élément ouvert le plus récent) */
+    uint32_t inline_bg, cur_bg; int inline_rad;
+    int vw;
 } lay_t;
 
 static int cur_font(lay_t *L) {
-    if (L->heading == 1) return F_H1;
-    if (L->heading == 2) return F_H2;
-    if (L->heading >= 3) return F_BOLD;
-    if (L->mono || L->pre) return F_MONO;
-    if (L->bold) return F_BOLD;
+    const css_style_t *s = L->st;
+    if (s->mono || s->pre) return F_MONO;
+    if (s->font_px >= 26) return F_H1;
+    if (s->font_px >= 19) return F_H2;
+    if (s->weight >= 600) return F_BOLD;
     return F_UI;
 }
 
@@ -207,26 +229,36 @@ static run_t *run_add(browser_t *b) {
         if (b->runs) { memcpy(nr, b->runs, b->nruns * sizeof *nr); kfree(b->runs); }
         b->runs = nr; b->cap_runs = nc;
     }
-    return &b->runs[b->nruns++];
+    run_t *r = &b->runs[b->nruns++];
+    memset(r, 0, sizeof *r);
+    return r;
 }
 
 static void finish_line(lay_t *L) {
     browser_t *b = L->b;
-    int asc = 0, h = 0;
-    int desc = 0;
+    int asc = 0, desc = 0, maxx = 0;
     for (int i = L->line_first; i < b->nruns; i++) {
-        if (b->runs[i].font == F_IMG || b->runs[i].font == F_VIDEO) { if (b->runs[i].h > asc) asc = b->runs[i].h; continue; }
-        if (b->runs[i].font >= F_BULLET) continue;
-        const font_t *f = fnt(b->runs[i].font);
+        run_t *r = &b->runs[i];
+        if (r->font == F_BOX) continue;
+        if (r->font == F_IMG || r->font == F_VIDEO) { if (r->h > asc) asc = r->h; if (r->x + r->w > maxx) maxx = r->x + r->w; continue; }
+        if (r->font >= F_BULLET) continue;
+        const font_t *f = fnt(r->font);
         if (f->ascent > asc) asc = f->ascent;
         if (f->height - f->ascent > desc) desc = f->height - f->ascent;
+        if (L->st->align) { int e = r->x + text_width(f, b->pool + r->off); if (e > maxx) maxx = e; }
     }
-    h = asc + desc;
+    int h = asc + desc;
     if (!h) h = fnt(cur_font(L))->height;
-    for (int i = L->line_first; i < b->nruns; i++)
-        if (b->runs[i].font == F_BULLET) b->runs[i].y = L->y + asc * 6 / 10;
-        else if (b->runs[i].font == F_IMG || b->runs[i].font == F_VIDEO) b->runs[i].y = L->y + asc - b->runs[i].h;
-        else if (b->runs[i].font != F_HR) b->runs[i].y = L->y + asc - fnt(b->runs[i].font)->ascent;
+    int shift = 0;                                  /* text-align: center / right */
+    if (L->st->align && maxx > 0 && maxx < L->right) shift = L->st->align == 1 ? (L->right - maxx) / 2 : L->right - maxx;
+    for (int i = L->line_first; i < b->nruns; i++) {
+        run_t *r = &b->runs[i];
+        if (r->font == F_BOX) continue;
+        if (r->font == F_BULLET) r->y = L->y + asc * 6 / 10;
+        else if (r->font == F_IMG || r->font == F_VIDEO) r->y = L->y + asc - r->h;
+        else if (r->font != F_HR) r->y = L->y + asc - fnt(r->font)->ascent;
+        if (shift && r->font != F_HR) r->x += shift;
+    }
     L->y += h + 4;
     L->line_first = b->nruns;
 }
@@ -245,28 +277,41 @@ static void vgap(lay_t *L, int g) {
     if (L->gap < g) { L->y += g - L->gap; L->gap = g; }
 }
 
-static void emit(lay_t *L, const char *s, int n, uint32_t color) {
+static int lum(uint32_t c) { return (int)(((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
+
+/* ajoute un mot ; forced = couleur imposée (0 : couleur du style, ou des liens) */
+static void emit(lay_t *L, const char *s, int n, uint32_t forced) {
     if (!n) return;
     browser_t *b = L->b;
     int f = cur_font(L);
     char tmp[512]; memcpy(tmp, s, n); tmp[n] = 0;
     int w = text_width(fnt(f), tmp);
     int sp = L->space && !L->line_empty ? fnt(f)->glyphs[0].adv : 0;
-    if (!L->pre && !L->line_empty && L->x + sp + w > L->right) { newline(L, false); sp = 0; }
+    if (!L->st->pre && !L->line_empty && L->x + sp + w > L->right) { newline(L, false); sp = 0; }
     L->x += sp;
+    uint32_t col = forced ? forced : (L->link >= 0 && !L->link_css ? LINK : L->st->color);
+    /* texte illisible (même teinte que le fond, ou fond en image que BTOS ne dessine pas) : on corrige */
+    uint32_t bg = (L->inline_bg >> 24) >= 128 ? L->inline_bg : L->cur_bg;
+    int d = lum(col) - lum(bg);
+    if ((d < 0 ? -d : d) < 60 || (col >> 24) < 60) col = lum(bg) > 140 ? INK : RGB(245, 245, 245);
     run_t *r = run_add(b);
     r->x = L->x; r->y = L->y; r->off = pool_add(b, s, n); r->len = n; r->font = f;
-    r->color = L->link >= 0 ? LINK : color; r->link = L->link;
+    r->color = col; r->link = L->link;
+    r->bg = L->inline_bg; r->radius = L->inline_rad; r->flags = L->link >= 0 && L->no_ul ? RF_NOUL : 0;
     L->x += w;
     L->line_empty = false; L->space = false; L->gap = 0;
 }
 
 static void flush_word(lay_t *L) {
-    if (L->wlen) { emit(L, L->word, L->wlen, L->color); L->wlen = 0; }
+    if (L->wlen) { emit(L, L->word, L->wlen, 0); L->wlen = 0; }
 }
 
 static void put_cp(lay_t *L, int cp) {
     if (L->wlen > 500) flush_word(L);
+    if (L->st->upper) {                                   /* text-transform: uppercase */
+        if (cp >= 'a' && cp <= 'z') cp -= 32;
+        else if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) cp -= 32;
+    }
     if (cp > 255) {
         const char *rep = "?";
         if (cp == 0x2019 || cp == 0x2018) rep = "'";
@@ -325,7 +370,15 @@ static bool attr(const char *tag, int tlen, const char *name, char *out, int max
         char q = (tag[j] == '"' || tag[j] == '\'') ? tag[j++] : 0;
         int n = 0;
         while (j < tlen && n < max - 1 && (q ? tag[j] != q : (tag[j] != ' ' && tag[j] != '>'))) {
-            if (tag[j] == '&' && !strncmp(tag + j, "&amp;", 5)) { out[n++] = '&'; j += 5; continue; }
+            if (tag[j] == '&') {                       /* entités : &amp; &#039; &eacute;… */
+                const char *ep = tag + j;
+                int cp = entity(&ep);
+                j = (int)(ep - tag);
+                if (cp < 0x80) out[n++] = cp;
+                else if (cp < 0x800 && n < max - 2) { out[n++] = 0xC0 | (cp >> 6); out[n++] = 0x80 | (cp & 0x3F); }
+                else if (n < max - 3) { out[n++] = 0xE0 | (cp >> 12); out[n++] = 0x80 | ((cp >> 6) & 0x3F); out[n++] = 0x80 | (cp & 0x3F); }
+                continue;
+            }
             out[n++] = tag[j++];
         }
         out[n] = 0;
@@ -348,6 +401,137 @@ static int img_register(browser_t *b, const char *src) {
     return b->nimgs++;
 }
 
+/* attribut sans valeur (« hidden ») : on parcourt vraiment les attributs, pour ne pas le confondre avec class="hidden" */
+static bool has_flag(const char *tag, int tlen, const char *name) {
+    int nl = strlen(name), i = 0;
+    while (i < tlen) {
+        while (i < tlen && (tag[i] == ' ' || tag[i] == '\n' || tag[i] == '\t' || tag[i] == '\r' || tag[i] == '/')) i++;
+        int s = i;
+        while (i < tlen && tag[i] != '=' && tag[i] != ' ' && tag[i] != '\n' && tag[i] != '\t' && tag[i] != '>' && tag[i] != '/') i++;
+        if (i - s == nl && !strnicmp(tag + s, name, nl)) return true;
+        while (i < tlen && tag[i] == ' ') i++;
+        if (i < tlen && tag[i] == '=') {
+            i++;
+            while (i < tlen && tag[i] == ' ') i++;
+            if (i < tlen && (tag[i] == '"' || tag[i] == '\'')) { char q = tag[i++]; while (i < tlen && tag[i] != q) i++; i++; }
+            else while (i < tlen && tag[i] != ' ' && tag[i] != '>') i++;
+        }
+        if (i == s) i++;
+    }
+    return false;
+}
+
+static bool is_alnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'; }
+
+/* saute le contenu d'un élément masqué ; renvoie la position après </nom>, ou 0 si elle est introuvable */
+static const char *skip_elem(const char *p, const char *end, const char *name) {
+    int nl = strlen(name), d = 1;
+    while (p < end) {
+        if (*p != '<') { p++; continue; }
+        if (end - p > 4 && !strncmp(p, "<!--", 4)) { const char *e = p + 4; while (e + 3 <= end && strncmp(e, "-->", 3)) e++; p = e + 3; continue; }
+        if (end - p > 7 && !strnicmp(p, "<script", 7) && !is_alnum(p[7]) && strcmp(name, "script")) {
+            p += 7; while (p + 9 <= end && strnicmp(p, "</script", 8)) p++;
+            continue;
+        }
+        bool cl = p + 1 < end && p[1] == '/';
+        const char *t = p + 1 + cl;
+        if (end - t > nl && !strnicmp(t, name, nl) && !is_alnum(t[nl])) {
+            if (cl) d--;
+            else {
+                const char *e = t; while (e < end && *e != '>') e++;
+                if (e > t && e[-1] != '/') d++;
+            }
+            if (!d) { while (p < end && *p != '>') p++; return p < end ? p + 1 : end; }
+        }
+        p++;
+    }
+    return 0;
+}
+
+/* bloc sans texte (flèche, icône, espaceur) : on le traite en ligne pour ne pas casser la ligne */
+static bool empty_elem(const char *p, const char *end, const char *name) {
+    int nl = strlen(name), d = 1;
+    const char *lim = end - p > 400 ? p + 400 : end;
+    while (p < lim) {
+        if (*p == '<') {
+            bool cl = p + 1 < lim && p[1] == '/';
+            const char *t = p + 1 + cl;
+            if (lim - t > nl && !strnicmp(t, name, nl) && !is_alnum(t[nl])) { d += cl ? -1 : 1; if (!d) return true; }
+            if (!cl && lim - t > 3 && (!strnicmp(t, "img", 3) || !strnicmp(t, "input", 5) || !strnicmp(t, "br", 2))) return false;
+            while (p < lim && *p != '>') p++;
+            p++;
+            continue;
+        }
+        if (*p == '&' && lim - p > 6 && !strncmp(p, "&nbsp;", 6)) { p += 6; continue; }
+        if (*p != ' ' && *p != '\n' && *p != '\t' && *p != '\r') return false;
+        p++;
+    }
+    return false;
+}
+
+static bool in_list(const char *n, const char *const *l) { for (; *l; l++) if (!strcmp(n, *l)) return true; return false; }
+static const char *const void_tags[] = { "br", "hr", "img", "input", "meta", "link", "wbr", "area", "base", "col", "embed",
+                                         "param", "source", "track", "keygen", 0 };
+static const char *const closes_p[] = { "p", "div", "ul", "ol", "dl", "h1", "h2", "h3", "h4", "h5", "h6", "table", "pre",
+    "blockquote", "section", "article", "header", "footer", "nav", "main", "aside", "form", "hr", "figure", "address",
+    "fieldset", "details", "menu", 0 };
+
+static css_sheet_t *ua_sheet;
+static const css_sheet_t *sheet_of(browser_t *b) {
+    if (b->css) return b->css;
+    if (!ua_sheet) ua_sheet = css_new();
+    return ua_sheet;
+}
+
+static void vgap(lay_t *L, int g);
+/* ferme l'élément ouvert le plus récent */
+static void pop_frame(lay_t *L) {
+    frame_t *f = &L->fr[L->depth - 1];
+    browser_t *b = L->b;
+    flush_word(L);
+    if (f->blocky) {
+        newline(L, false);
+        L->y += f->pb;
+        if (f->box >= 0) b->runs[f->box].h = L->y - b->runs[f->box].y;
+        if (f->pb || f->box >= 0) L->gap = 0;
+        L->left = f->left; L->right = f->right; L->indent = f->indent;
+        L->x = L->left + L->indent;
+    }
+    L->link = f->link; L->link_css = f->link_css; L->no_ul = f->no_ul;
+    L->inline_bg = f->inline_bg; L->inline_rad = f->inline_rad; L->cur_bg = f->cur_bg;
+    L->list_depth = f->list_depth;
+    if (f->disp == CSS_D_INLINE_BLOCK && !L->line_empty) L->space = true;
+    int mb = f->blocky ? f->mb : -1;
+    L->depth--;
+    L->st = L->depth ? &L->fr[L->depth - 1].st : &L->root;
+    if (mb >= 0) vgap(L, mb);
+}
+
+/* ferme jusqu'à l'élément « name » (sauf si l'on rencontre d'abord l'un des « stops ») */
+static void close_to(lay_t *L, const char *name, const char *const *stops) {
+    for (int i = L->depth - 1; i >= 0; i--) {
+        if (!strcmp(L->fr[i].tag, name)) { while (L->depth > i) pop_frame(L); return; }
+        if (stops && in_list(L->fr[i].tag, stops)) return;
+    }
+}
+
+/* balises fermées implicitement par HTML (<li> suivant, <p> suivi d'un bloc…) */
+static void implicit_close(lay_t *L, const char *n) {
+    static const char *const s_li[] = { "ul", "ol", "menu", 0 };
+    static const char *const s_cell[] = { "tr", "table", 0 };
+    static const char *const s_tr[] = { "table", 0 };
+    static const char *const s_dl[] = { "dl", 0 };
+    static const char *const s_p[] = { "div", "section", "article", "li", "td", "th", "body", "blockquote", "main", "header",
+                                       "footer", "nav", "aside", "form", "button", "table", 0 };
+    if (!strcmp(n, "li")) close_to(L, "li", s_li);
+    else if (!strcmp(n, "td") || !strcmp(n, "th")) { close_to(L, "td", s_cell); close_to(L, "th", s_cell); }
+    else if (!strcmp(n, "tr")) close_to(L, "tr", s_tr);
+    else if (!strcmp(n, "dt") || !strcmp(n, "dd")) { close_to(L, "dt", s_dl); close_to(L, "dd", s_dl); }
+    if (in_list(n, closes_p)) close_to(L, "p", s_p);
+}
+
+static int clampi(int v, int a, int z) { return v < a ? a : v > z ? z : v; }
+
 static void layout(browser_t *b, int width) {
     if (b->yt) {                                    /* la vue YouTube a sa propre mise en page */
         b->nruns = 0; b->pool_len = 0;
@@ -360,9 +544,17 @@ static void layout(browser_t *b, int width) {
     for (int i = 0; i < b->nlinks; i++) kfree(b->links[i]);
     b->nlinks = 0;
     b->title[0] = 0;
+    b->page_bg = 0;
+    const css_sheet_t *sheet = sheet_of(b);
     lay_t L; memset(&L, 0, sizeof L);
     L.b = b; L.left = 28; L.right = width - 28; L.x = L.left; L.y = 22;
-    L.line_empty = true; L.link = -1; L.color = INK;
+    L.line_empty = true; L.link = -1;
+    L.fr = kmalloc(MAXD * sizeof *L.fr);
+    L.nodes = kmalloc(MAXD * sizeof *L.nodes);
+    css_root_style(&L.root, INK);
+    L.st = &L.root;
+    L.cur_bg = RGB(255, 255, 255);
+    L.vw = width;
     bool in_title = false, in_head = false;
     int tl = 0;
     const char *p = b->html, *end = b->html + b->html_len;
@@ -374,8 +566,10 @@ static void layout(browser_t *b, int width) {
             if (close) s++;
             if (!((*s | 32) >= 'a' && (*s | 32) <= 'z') && *s != '!') { put_cp(&L, '<'); p++; continue; }
             char name[16]; int n = 0;
-            while (s < end && (((*s | 32) >= 'a' && (*s | 32) <= 'z') || (*s >= '0' && *s <= '9') || *s == '!') && n < 15) name[n++] = *s++;
+            while (s < end && (((*s | 32) >= 'a' && (*s | 32) <= 'z') || (*s >= '0' && *s <= '9') || *s == '!' || *s == '-') && n < 15)
+                { char c = *s++; name[n++] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
             name[n] = 0;
+            while (s < end && is_alnum(*s)) s++;           /* nom trop long (éléments personnalisés) */
             const char *tag = s; const char *e = s;
             char q = 0;
             while (e < end && (q || *e != '>')) { if (*e == '"' || *e == '\'') q = q == *e ? 0 : (q ? q : *e); e++; }
@@ -383,7 +577,7 @@ static void layout(browser_t *b, int width) {
             p = e < end ? e + 1 : end;
 
             /* balises dont le contenu est ignoré */
-            if (!close && (is(name, "script") || is(name, "style") || is(name, "svg") || is(name, "template"))) {
+            if (!close && (is(name, "script") || is(name, "style") || is(name, "svg") || is(name, "template") || is(name, "math"))) {
                 char endtag[24]; snprintf(endtag, sizeof endtag, "</%s", name);
                 int el = strlen(endtag);
                 while (p < end && strnicmp(p, endtag, el)) p++;
@@ -393,71 +587,46 @@ static void layout(browser_t *b, int width) {
             }
             if (is(name, "title")) { in_title = !close; continue; }
             if (is(name, "head")) { in_head = !close; continue; }
-            if (is(name, "body")) { in_head = false; continue; }
-            if (in_head) continue;
-
-            bool block = is(name, "p") || is(name, "div") || is(name, "section") || is(name, "article") || is(name, "header")
-                || is(name, "footer") || is(name, "nav") || is(name, "main") || is(name, "form") || is(name, "aside")
-                || is(name, "table") || is(name, "center") || is(name, "address") || is(name, "figure") || is(name, "dl")
-                || is(name, "dt") || is(name, "dd") || is(name, "tr") || is(name, "fieldset");
+            if (is(name, "body")) in_head = false;
+            if (in_head || name[0] == '!') continue;
             flush_word(&L);
-            if (block) { vgap(&L, is(name, "p") || is(name, "table") ? 10 : 2); if (is(name, "dd")) L.x += 24; continue; }
-            if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) {
-                vgap(&L, close ? 8 : 16);
-                L.heading = close ? 0 : name[1] - '0';
+            if (close) {
+                if (is(name, "br")) { if (L.line_empty) L.y += fnt(cur_font(&L))->height + 4; newline(&L, false); continue; }
+                close_to(&L, name, 0);
                 continue;
             }
+
+            /* ---- ouverture d'un élément : style calculé par le moteur CSS */
+            bool vd = in_list(name, void_tags) || (tlen && tag[tlen - 1] == '/' && !is(name, "a") && !is(name, "div"));
+            implicit_close(&L, name);
+            char id[64] = "", cls[300] = "", sty[1400] = "";
+            attr(tag, tlen, "id", id, sizeof id);
+            attr(tag, tlen, "class", cls, sizeof cls);
+            {                                               /* anciens attributs de présentation */
+                char a[64]; int k = 0;
+                if (attr(tag, tlen, "bgcolor", a, sizeof a)) k += snprintf(sty + k, sizeof sty - k, "background-color:%s;", a);
+                if (is(name, "font") && attr(tag, tlen, "color", a, sizeof a)) k += snprintf(sty + k, sizeof sty - k, "color:%s;", a);
+                if (!is(name, "img") && attr(tag, tlen, "align", a, sizeof a)) k += snprintf(sty + k, sizeof sty - k, "text-align:%s;", a);
+                char st2[1200];
+                if (attr(tag, tlen, "style", st2, sizeof st2)) snprintf(sty + k, sizeof sty - k, "%s", st2);
+            }
+            bool room = L.depth < MAXD - 1;
+            css_style_t st;
+            if (room) {
+                css_node(&L.nodes[L.depth], name, id, cls);
+                css_compute(sheet, L.nodes, L.depth, sty, L.st, L.right - L.left - L.indent, L.vw, &st);
+            } else st = *L.st;
+            bool root_el = is(name, "html") || is(name, "body");
+            if (!root_el && (st.hide || st.invisible || has_flag(tag, tlen, "hidden"))) {      /* élément masqué */
+                if (!vd) { const char *q2 = skip_elem(p, end, name); if (q2) p = q2; }
+                continue;
+            }
+
             if (is(name, "br")) { if (L.line_empty) L.y += fnt(cur_font(&L))->height + 4; newline(&L, false); continue; }
             if (is(name, "hr")) {
                 vgap(&L, 8);
-                run_t *r = run_add(b); r->x = L.left; r->y = L.y; r->len = L.right - L.left; r->font = F_HR; r->link = -1; r->off = 0; r->color = 0;
+                run_t *r = run_add(b); r->x = L.left + L.indent; r->y = L.y; r->len = L.right - L.left - L.indent; r->font = F_HR; r->link = -1;
                 L.y += 10; L.gap = 10;
-                continue;
-            }
-            if (is(name, "ul") || is(name, "ol") || is(name, "blockquote")) {
-                vgap(&L, L.list_depth ? 2 : 8);
-                if (!close) { if (L.list_depth < 8) L.list_n[L.list_depth] = is(name, "ol") ? 1 : 0; L.list_depth++; L.indent += 26; }
-                else { if (L.list_depth) L.list_depth--; L.indent -= 26; if (L.indent < 0) L.indent = 0; }
-                L.x = L.left + L.indent;
-                continue;
-            }
-            if (is(name, "li")) {
-                if (close) { newline(&L, false); continue; }
-                newline(&L, false);
-                L.gap = 0; L.y += 3;
-                int d = L.list_depth ? L.list_depth - 1 : 0;
-                char bullet[12];
-                run_t *r = run_add(b);
-                if (d < 8 && L.list_n[d]) {
-                    snprintf(bullet, sizeof bullet, "%d.", L.list_n[d]++);
-                    int bw = text_width(fnt(cur_font(&L)), bullet);
-                    r->x = L.left + L.indent - bw - 8; r->off = pool_add(b, bullet, strlen(bullet)); r->len = strlen(bullet);
-                    r->font = cur_font(&L);
-                } else { r->x = L.left + L.indent - 14; r->off = 0; r->len = 0; r->font = F_BULLET; }
-                r->y = L.y; r->color = ACC; r->link = -1;
-                L.x = L.left + L.indent;
-                continue;
-            }
-            if (is(name, "td") || is(name, "th")) { if (!close && !L.line_empty) { L.x += 18; L.space = false; } if (is(name, "th")) L.bold += close ? -1 : 1; continue; }
-            if (is(name, "b") || is(name, "strong")) { L.bold += close ? -1 : 1; if (L.bold < 0) L.bold = 0; continue; }
-            if (is(name, "code") || is(name, "tt") || is(name, "kbd") || is(name, "samp")) { L.mono += close ? -1 : 1; if (L.mono < 0) L.mono = 0; continue; }
-            if (is(name, "pre")) { vgap(&L, 8); L.pre += close ? -1 : 1; if (L.pre < 0) L.pre = 0; continue; }
-            if (is(name, "a")) {
-                if (close) { L.link = -1; continue; }
-                /* deux liens qui se suivent : les sites les séparent avec du CSS, on met un espace */
-                if (b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
-                char href[480];
-                if (attr(tag, tlen, "href", href, sizeof href) && b->nlinks < 4000) {
-                    if (b->nlinks == b->cap_links) {
-                        int nc = b->cap_links ? b->cap_links * 2 : 128;
-                        char **nl = kmalloc(nc * sizeof *nl);
-                        if (b->links) { memcpy(nl, b->links, b->nlinks * sizeof *nl); kfree(b->links); }
-                        b->links = nl; b->cap_links = nc;
-                    }
-                    b->links[b->nlinks] = kmalloc(strlen(href) + 1);
-                    strcpy(b->links[b->nlinks], href);
-                    L.link = b->nlinks++;
-                }
                 continue;
             }
             if (is(name, "img")) {
@@ -469,6 +638,7 @@ static void layout(browser_t *b, int width) {
                 int dw = 0, dh = 0;
                 for (char *c = ws; *c >= '0' && *c <= '9'; c++) dw = dw * 10 + *c - '0';
                 for (char *c = hs; *c >= '0' && *c <= '9'; c++) dh = dh * 10 + *c - '0';
+                if (st.width > 0 && !dw) dw = st.width;
                 int idx = src[0] ? img_register(b, src) : -1;
                 img_t *im = idx >= 0 ? &b->imgs[idx] : 0;
                 if (im && im->state == IMG_OK) {                 /* taille réelle, ajustée aux attributs */
@@ -483,16 +653,141 @@ static void layout(browser_t *b, int width) {
                     else if (L.space && !L.line_empty) L.x += 4;
                     run_t *r = run_add(b);
                     r->x = L.x; r->y = L.y; r->w = dw; r->h = dh; r->font = F_IMG; r->off = idx; r->len = 0;
-                    r->link = L.link; r->color = 0;
+                    r->link = L.link;
                     L.x += dw; L.line_empty = false; L.space = false; L.gap = 0;
-                } else if (alt[0]) {
+                } else if (alt[0] && dw != 1) {
                     char t[130]; snprintf(t, sizeof t, "[%s]", alt);
                     emit(&L, t, strlen(t), RGBA(20, 24, 40, 130));
                     L.space = true;
                 }
                 continue;
             }
-            if (is(name, "video") && !close) {           /* lecteur vidéo (flux BTV1 de la passerelle du PC) */
+            if (is(name, "input")) {
+                char v[80] = "", ty[20] = "";
+                attr(tag, tlen, "type", ty, sizeof ty);
+                if (is(ty, "hidden") || is(ty, "checkbox") || is(ty, "radio")) continue;
+                if ((attr(tag, tlen, "value", v, sizeof v) && v[0]) || (attr(tag, tlen, "placeholder", v, sizeof v) && v[0])) {
+                    char t[90]; snprintf(t, sizeof t, "[%s]", v); emit(&L, t, strlen(t), RGBA(20, 24, 40, 130)); L.space = true;
+                }
+                continue;
+            }
+            if (is(name, "select")) {                        /* liste déroulante : on montre le premier choix */
+                const char *q2 = skip_elem(p, end, "select");
+                const char *o = p, *oe = q2 ? q2 : end;
+                while (o < oe && strnicmp(o, "<option", 7)) o++;
+                while (o < oe && *o != '>') o++;
+                char t[80] = "["; int k = 1;
+                for (o++; o < oe && *o != '<' && k < 70; o++) if (*o != '\n' && *o != '\r') t[k++] = *o;
+                while (k > 1 && t[k - 1] == ' ') k--;
+                if (k > 1) { t[k++] = ']'; t[k] = 0; emit(&L, t, k, RGBA(20, 24, 40, 150)); L.space = true; }
+                if (q2) p = q2;
+                continue;
+            }
+            if (vd || !room) continue;
+
+            /* ---- on empile l'élément */
+            frame_t *f = &L.fr[L.depth];
+            strncpy(f->tag, name, sizeof f->tag - 1); f->tag[sizeof f->tag - 1] = 0;
+            f->st = st;
+            int disp = st.display;
+            frame_t *par = L.depth ? &L.fr[L.depth - 1] : 0;
+            if (par && par->disp == CSS_D_FLEX && !par->st.flex_col
+                && (disp == CSS_D_BLOCK || disp == CSS_D_LIST_ITEM || disp == CSS_D_TABLE || disp == CSS_D_FLEX))
+                disp = CSS_D_INLINE_BLOCK;                   /* éléments d'une rangée flex : côte à côte */
+            if (disp == CSS_D_CONTENTS) disp = CSS_D_INLINE;
+            if ((disp == CSS_D_BLOCK || disp == CSS_D_FLEX) && !root_el && (st.bg >> 24) < 16 && empty_elem(p, end, name))
+                disp = CSS_D_INLINE;
+            f->disp = disp;
+            f->blocky = disp == CSS_D_BLOCK || disp == CSS_D_FLEX || disp == CSS_D_LIST_ITEM || disp == CSS_D_TABLE || disp == CSS_D_TABLE_ROW;
+            f->left = L.left; f->right = L.right; f->indent = L.indent; f->link = L.link; f->list_depth = L.list_depth;
+            f->link_css = L.link_css; f->no_ul = L.no_ul;
+            f->inline_bg = L.inline_bg; f->inline_rad = L.inline_rad; f->cur_bg = L.cur_bg;
+            f->box = -1; f->mb = 0; f->pb = 0;
+            L.depth++;
+            L.st = &f->st;
+            bool has_bg = (st.bg >> 24) >= 16;
+            if (root_el && (st.bg >> 24) >= 128) { b->page_bg = st.bg | 0xFF000000u; L.cur_bg = b->page_bg; has_bg = false; }
+
+            if (f->blocky) {
+                bool head = name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2];
+                bool list = is(name, "ul") || is(name, "ol") || is(name, "menu");
+                int dt = head ? 16 : (is(name, "p") || is(name, "table")) ? 10 : (list || is(name, "blockquote")) ? (L.list_depth ? 2 : 8)
+                       : is(name, "pre") ? 8 : is(name, "li") ? 3 : 2;
+                int db = head ? 8 : is(name, "p") ? 10 : list ? (L.list_depth ? 2 : 8) : (is(name, "pre") || is(name, "blockquote")) ? 8 : 2;
+                vgap(&L, st.m_set[0] && !st.m_auto[0] ? clampi(st.m[0], 0, 40) : dt);
+                f->mb = st.m_set[2] && !st.m_auto[2] ? clampi(st.m[2], 0, 40) : db;
+                /* boîte : marges, largeur maximale (centrée si margin: auto), retraits */
+                int ol = L.left + L.indent, W = L.right - ol;
+                int ml = st.m_auto[3] ? 0 : clampi(st.m[3], 0, W / 3), mr = st.m_auto[1] ? 0 : clampi(st.m[1], 0, W / 3);
+                int bw = W - ml - mr;
+                int lim = st.max_width > 0 ? st.max_width : -1;
+                if (st.width > 0 && (st.m_auto[1] || st.m_auto[3] || has_bg)) lim = lim > 0 && lim < st.width ? lim : st.width;
+                if (lim >= 120 && lim < bw) {
+                    if (st.m_auto[3] && st.m_auto[1]) ml += (bw - lim) / 2;
+                    else if (st.m_auto[3]) ml += bw - lim;
+                    bw = lim;
+                }
+                int bl = ol + ml;
+                int pl = clampi(st.p[3], 0, bw / 4), pr = clampi(st.p[1], 0, bw / 4);
+                int pt = clampi(st.p[0], 0, 48);
+                f->pb = clampi(st.p[2], 0, 48);
+                if (has_bg) {
+                    run_t *r = run_add(b);
+                    r->font = F_BOX; r->x = bl; r->y = L.y; r->w = bw; r->h = 0; r->color = st.bg; r->link = -1;
+                    r->radius = clampi(st.radius, 0, 16);
+                    f->box = b->nruns - 1;
+                    if ((st.bg >> 24) >= 128) L.cur_bg = st.bg;
+                    if (!pt) pt = 6;
+                    if (!f->pb) f->pb = 6;
+                    if (!pl) pl = 8;
+                    if (!pr) pr = 8;
+                }
+                if (pt) { L.y += pt; L.gap = 0; }
+                L.left = bl + pl; L.right = bl + bw - pr; L.indent = 0; L.x = L.left;
+                if (L.right - L.left < 60) { L.left = f->left; L.right = f->right; L.indent = f->indent; L.x = L.left + L.indent; }
+                if (list) { if (L.list_depth < 8) L.list_n[L.list_depth] = is(name, "ol") ? 1 : 0; L.list_depth++; }
+                if (disp == CSS_D_LIST_ITEM && !st.list_none) {           /* puce ou numéro */
+                    int d = L.list_depth ? L.list_depth - 1 : 0;
+                    char bullet[12];
+                    run_t *r = run_add(b);
+                    if (d < 8 && L.list_n[d]) {
+                        snprintf(bullet, sizeof bullet, "%d.", L.list_n[d]++);
+                        int bwid = text_width(fnt(cur_font(&L)), bullet);
+                        r->x = L.left - bwid - 8; r->off = pool_add(b, bullet, strlen(bullet)); r->len = strlen(bullet);
+                        r->font = cur_font(&L);
+                    } else { r->x = L.left - 14; r->font = F_BULLET; }
+                    r->y = L.y; r->color = ACC; r->link = -1;
+                }
+            } else if (disp == CSS_D_TABLE_CELL) {
+                if (!L.line_empty) { L.x += 18; L.space = false; }
+            } else if (disp == CSS_D_INLINE_BLOCK) {
+                if (!L.line_empty) L.space = true;
+            }
+            if (has_bg && !f->blocky) {
+                L.inline_bg = st.bg; L.inline_rad = clampi(st.radius, 0, 10);
+                if ((st.bg >> 24) >= 128) L.cur_bg = st.bg;
+            }
+            if (st.color_set) L.link_css = true;
+            if (is(name, "a")) {
+                /* deux liens qui se suivent : les sites les séparent avec du CSS, on met un espace */
+                if (b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
+                char href[480];
+                if (attr(tag, tlen, "href", href, sizeof href) && b->nlinks < 4000) {
+                    if (b->nlinks == b->cap_links) {
+                        int nc = b->cap_links ? b->cap_links * 2 : 128;
+                        char **nl = kmalloc(nc * sizeof *nl);
+                        if (b->links) { memcpy(nl, b->links, b->nlinks * sizeof *nl); kfree(b->links); }
+                        b->links = nl; b->cap_links = nc;
+                    }
+                    b->links[b->nlinks] = kmalloc(strlen(href) + 1);
+                    strcpy(b->links[b->nlinks], href);
+                    L.link = b->nlinks++;
+                    L.link_css = st.color_set;
+                    L.no_ul = st.no_underline;
+                }
+                continue;
+            }
+            if (is(name, "video")) {                     /* lecteur vidéo (flux BTV1 de la passerelle du PC) */
                 char src[480] = "", ws[12] = "", hs[12] = "", ds[12] = "";
                 attr(tag, tlen, "src", src, sizeof src);
                 attr(tag, tlen, "width", ws, sizeof ws);
@@ -515,16 +810,11 @@ static void layout(browser_t *b, int width) {
                     }
                     if (!L.line_empty) newline(&L, false);
                     run_t *r = run_add(b);
-                    r->x = L.x; r->y = L.y; r->w = dw; r->h = dh + 34; r->font = F_VIDEO; r->off = 0; r->len = 0;
-                    r->link = -1; r->color = 0;
+                    r->x = L.x; r->y = L.y; r->w = dw; r->h = dh + 34; r->font = F_VIDEO;
+                    r->link = -1;
                     L.x += dw; L.line_empty = false; L.space = false; L.gap = 0;
                     newline(&L, false);
                 }
-                continue;
-            }
-            if (is(name, "input") && !close) {
-                char v[80];
-                if (attr(tag, tlen, "value", v, sizeof v) && v[0]) { char t[90]; snprintf(t, sizeof t, "[%s]", v); emit(&L, t, strlen(t), RGBA(20, 24, 40, 130)); L.space = true; }
                 continue;
             }
             continue;
@@ -536,7 +826,7 @@ static void layout(browser_t *b, int width) {
         else cp = utf8_next(&p);
         if (in_title) { if (tl < 120) { if (cp == '\n' || cp == '\t') cp = ' '; if (cp < 256 && cp >= 32) { if (cp < 0x80) b->title[tl++] = cp; else { b->title[tl++] = 0xC0 | (cp >> 6); b->title[tl++] = 0x80 | (cp & 0x3F); } b->title[tl] = 0; } } continue; }
         if (in_head) continue;
-        if (L.pre) {
+        if (L.st->pre) {
             if (cp == '\n') { flush_word(&L); if (L.line_empty) L.y += fnt(F_MONO)->height + 4; newline(&L, false); continue; }
             if (cp == '\r') continue;
             if (cp == '\t') { for (int k = 0; k < 4; k++) put_cp(&L, ' '); continue; }
@@ -547,7 +837,9 @@ static void layout(browser_t *b, int width) {
         put_cp(&L, cp);
     }
     flush_word(&L);
+    while (L.depth) pop_frame(&L);
     newline(&L, false);
+    kfree(L.fr); kfree(L.nodes);
     b->doc_h = L.y + 30;
     b->laid_w = width;
     /* titre : on retire les espaces superflus */
@@ -626,6 +918,7 @@ static char *js_banner(const char *host, const char *html, int len, int *outlen)
 static void yt_free(browser_t *b);
 static void set_html(browser_t *b, const char *html, int len) {
     yt_free(b);
+    css_free(b->css); b->css = 0; b->css_files = 0; b->page_bg = 0;
     if (b->vid) { video_close(b->vid); b->vid = 0; b->vsrc[0] = 0; }   /* nouvelle page : on arrête la vidéo */
     for (int i = 0; i < b->nimgs; i++) if (b->imgs[i].px) kfree(b->imgs[i].px);
     b->nimgs = 0;
@@ -1329,6 +1622,63 @@ static bool gateway_ok(void) {
 
 static void navigate(window_t *w, const char *input, bool push);
 
+/* feuilles de style de la page : balises <style> et fichiers <link rel="stylesheet"> (8 au plus, 3 Mo en tout) */
+static bool css_tag_ok(const char *tag, int tlen) {
+    char m[80];
+    if (attr(tag, tlen, "media", m, sizeof m) && !strstr(m, "screen") && !strstr(m, "all") && strstr(m, "print")) return false;
+    return true;
+}
+
+static void load_styles(window_t *w, browser_t *b) {
+    if (!b->html || b->yt) return;
+    css_sheet_t *sh = css_new();
+    char page[512]; strncpy(page, b->url, sizeof page);
+    int files = 0, total = 0;
+    char *html = kmalloc(b->html_len + 1);                     /* copie : la page peut changer pendant un chargement */
+    memcpy(html, b->html, b->html_len + 1);
+    const char *h = html, *end = html + b->html_len;
+    for (const char *p = h; p < end; p++) {
+        if (*p != '<') continue;
+        if (end - p > 4 && !strncmp(p, "<!--", 4)) { p += 4; while (p + 3 <= end && strncmp(p, "-->", 3)) p++; continue; }
+        if (end - p > 8 && !strnicmp(p, "<script", 7) && !is_alnum(p[7])) { p += 7; while (p + 9 <= end && strnicmp(p, "</script", 8)) p++; continue; }
+        if (end - p > 7 && !strnicmp(p, "<style", 6) && !is_alnum(p[6])) {
+            const char *t = p + 6, *q = t; while (q < end && *q != '>') q++;
+            bool ok = css_tag_ok(t, (int)(q - t));
+            const char *body = q < end ? q + 1 : end, *e = body;
+            while (e + 7 <= end && strnicmp(e, "</style", 7)) e++;
+            if (e + 7 > end) e = end;
+            if (ok) css_parse(sh, body, (int)(e - body));
+            p = e;
+            continue;
+        }
+        if (end - p > 6 && !strnicmp(p, "<link", 5) && !is_alnum(p[5])) {
+            const char *t = p + 5, *q = t; while (q < end && *q != '>') q++;
+            int tl = (int)(q - t);
+            char rel[64] = "", href[480] = "", u[512], host[256], path[400]; int port; bool https;
+            attr(t, tl, "rel", rel, sizeof rel);
+            for (char *c = rel; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
+            if (!strstr(rel, "stylesheet") || strstr(rel, "alternate") || !css_tag_ok(t, tl)) continue;
+            if (!attr(t, tl, "href", href, sizeof href) || files >= 8 || total > (3 << 20)) continue;
+            if (!url_resolve(page, href, u, sizeof u) || !url_split(u, host, &port, path, &https)) continue;
+            files++;
+            snprintf(b->status, sizeof b->status, "Chargement de la mise en page (%d)...", files);
+            wm_dirty(); wm_pump();
+            if (!wm_alive(w)) { kfree(html); css_free(sh); return; }
+            http_resp_t r;
+            bool got = http_get(host, port, path, https, &r);
+            if (!wm_alive(w)) { if (got) kfree(r.body); kfree(html); css_free(sh); return; }
+            if (got && r.status == 200 && r.len > 0) { css_parse(sh, (char *)r.body, r.len); total += r.len; }
+            if (got) kfree(r.body);
+        }
+    }
+    kfree(html);
+    if (strcmp(page, b->url)) { css_free(sh); return; }        /* une autre page a été ouverte entre-temps */
+    css_free(b->css);
+    b->css = sh; b->css_files = files;
+    b->laid_w = 0;
+    wm_dirty();
+}
+
 static void load(window_t *w, const char *url_in) {
     browser_t *b = w->data;
     char url[512]; strncpy(url, url_in, sizeof url);
@@ -1449,6 +1799,12 @@ static void load(window_t *w, const char *url_in) {
         if (b->js_status[0]) snprintf(b->status, sizeof b->status, "%s", b->js_status);
         if (via_gw) snprintf(b->status, sizeof b->status, "YouTube via la passerelle du PC (yt-dlp) - %d Ko en %u ms", r.len / 1024, ms);
         strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
+        if (!b->yt && b->html_len) {                     /* mise en page du site (CSS) */
+            char keep[160]; strncpy(keep, b->status, sizeof keep);
+            load_styles(w, b);
+            if (!wm_alive(w)) return;
+            strncpy(b->status, keep, sizeof b->status);
+        }
         break;
     }
     if (yt_no_gw && !via_gw)
@@ -1630,8 +1986,8 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
 
     /* page */
     rect_t pr = page_rect(c); pr.x += c.x; pr.y += c.y;
-    fill_round(s, pr.x, pr.y, pr.w, pr.h, 12, RGBA(255, 255, 255, 228));
     if (b->laid_w != pr.w) layout(b, pr.w);
+    fill_round(s, pr.x, pr.y, pr.w, pr.h, 12, b->page_bg && !b->yt ? b->page_bg : RGBA(255, 255, 255, 228));
     if (b->yt) yt_render(b, 0, pr);
     int max_scroll = b->doc_h - pr.h; if (max_scroll < 0) max_scroll = 0;
     if (b->scroll > max_scroll) b->scroll = max_scroll;
@@ -1641,20 +1997,34 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     for (int i = 0; i < (b->yt ? 0 : b->nruns); i++) {
         run_t *rn = &b->runs[i];
         int y = pr.y + rn->y - b->scroll;
-        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO) ? rn->h : 40) < pr.y) continue;
+        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO || rn->font == F_BOX) ? rn->h : 40) < pr.y) continue;
+        if (rn->font == F_BOX) {                                     /* fond d'un bloc (background) */
+            if (rn->h > 0) {
+                if (rn->radius) fill_round(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->radius, rn->color);
+                else fill_rect(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->color);
+            }
+            continue;
+        }
         if (rn->font == F_VIDEO) { video_draw(b->vid, &pc, pr.x + rn->x, y, rn->w, rn->h); continue; }
         if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, RGBA(20, 24, 40, 50)); continue; }
         if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
         if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
         const font_t *f = fnt(rn->font);
         bool hov = rn->link >= 0 && rn->link == b->hover_link;
-        uint32_t col = hov ? RGB(30, 50, 180) : rn->color;
+        uint32_t col = hov && !rn->bg ? RGB(30, 50, 180) : rn->color;
+        if ((rn->bg >> 24) >= 16) {                                  /* fond d'un élément en ligne (bouton, étiquette) */
+            int tw = text_width(f, b->pool + rn->off);
+            int rad = rn->radius < f->height / 2 ? rn->radius : f->height / 2;
+            uint32_t bgc = hov ? blend(rn->bg, RGB(255, 255, 255), 40) | (rn->bg & 0xFF000000u) : rn->bg;
+            if (rad) fill_round(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, rad, bgc);
+            else fill_rect(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, bgc);
+        }
         draw_text(&pc, f, pr.x + rn->x, y, b->pool + rn->off, col);
-        if (rn->link >= 0) {
+        if (rn->link >= 0 && (!(rn->flags & RF_NOUL) || hov)) {
             int ux = pr.x + rn->x;
             run_t *pv = i ? &b->runs[i - 1] : 0;
             if (pv && pv->link == rn->link && pv->y == rn->y && pv->font < F_BULLET) ux = pr.x + pv->x + text_width(fnt(pv->font), b->pool + pv->off);
-            fill_rect(&pc, ux, y + f->ascent + 2, pr.x + rn->x + text_width(f, b->pool + rn->off) - ux, 1, hov ? col : RGBA(60, 90, 230, 110));
+            fill_rect(&pc, ux, y + f->ascent + 2, pr.x + rn->x + text_width(f, b->pool + rn->off) - ux, 1, hov ? col : (col & 0xFFFFFFu) | 0x6E000000u);
         }
     }
     /* barre de défilement */
@@ -1770,7 +2140,7 @@ static void browser_key(window_t *w, int k) {
 static void browser_close(window_t *w) {
     browser_t *b = w->data;
     if (b && b->vid) { video_close(b->vid); b->vid = 0; }
-    if (b) yt_free(b);
+    if (b) { yt_free(b); css_free(b->css); b->css = 0; }
 }
 
 window_t *app_youtube(void) {
