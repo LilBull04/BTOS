@@ -16,3 +16,5 @@ vfs_file_t *vfs_find(const char *path);
 vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size);
 bool vfs_in_dir(const char *path, const char *dir);
 const char *vfs_basename(const char *path);
+int  vfs_remove(const char *path);
+bool vfs_mkdir(const char *path);

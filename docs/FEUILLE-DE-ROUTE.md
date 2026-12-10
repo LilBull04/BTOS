@@ -17,16 +17,39 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 ## v0.3 « Cristal » — fait
 - [x] TLS 1.3 écrit de zéro (X25519, AES-128-GCM, ChaCha20-Poly1305) : les sites https s'ouvrent
 
+- [x] Navigateur : contenu <noscript>, redirections <meta refresh>, bandeau « ce site a besoin de JavaScript »
+
+## v0.4 « Lumière » — fait
+- [x] Moteur JavaScript écrit de zéro (console `js`, scripts des pages)
+- [x] Décodeur JPEG + images dans le navigateur
+
+## v0.5 « Écran » — fait
+- [x] YouTube affiché par le moteur JavaScript (recherche, miniatures, page vidéo, suggestions)
+
+## v0.6 « Fenêtre » — fait
+- [x] Plusieurs connexions TCP simultanées
+- [x] Écran distant (client VNC) : vrai Chrome / vrai YouTube affiché dans BTOS
+
+## v0.7 « Esprit » — fait
+- [x] Assistant IA local (Ollama sur le PC) : fenêtre de discussion + commande `ia`
+
+## v0.8 « BTIA » — fait
+- [x] BTIA : l'IA locale agit sur BTOS (13 outils, confirmations pour les actions risquées)
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|
-| Vérification des certificats (X.509, RSA, ECDSA P-256, autorités racines) | | pour garantir l'identité des sites |
+| Vérification des certificats (X.509, RSA, ECDSA P-256, autorités racines) | |
+| Robustesse : bornes dans pe.c, mem.c, net.c, tls.c (correctifs prêts) | Nathan (+ son Claude) | voir ticket #1 |
+| Test réel de Google, YouTube, Wikipédia | Nathan (+ son Claude) | voir ticket #2 | pour garantir l'identité des sites |
 | TLS 1.2 (anciens serveurs) et compression gzip | | |
-| Images dans le navigateur (PNG, JPEG, GIF) | | |
+| Images dans le navigateur (PNG, JPEG, GIF) | LilBull04 (+ son Claude) | |
 | CSS de base (couleurs, marges, tailles) | | |
-| Moteur JavaScript | | énorme chantier, nécessaire pour la plupart des sites |
-| Vidéo (H.264/VP9) + son | | pour YouTube |
-| Pilote réseau Intel e1000 (VirtualBox, beaucoup de PC) | | |
+| JavaScript : expressions régulières, Promise/async, Map/Set, getters/setters complets | LilBull04 (+ son Claude) | |
+| DOM complet (createElement, appendChild, événements) + CSS de base | | nécessaire pour les sites modernes |
+| Lecture vidéo YouTube : flux MP4 (H.264) + AAC, pilote son | | pour regarder les vidéos sans l'écran distant |
+| Écran distant : compression (Tight/ZRLE) et son | | plus fluide pour la vidéo |
+| Pilote réseau Intel e1000 (VirtualBox, beaucoup de PC) | Nathan (+ son Claude) | |
 | Accélération graphique / OpenGL ou DirectX via notre couche Win32 | | prérequis pour les jeux |
 
 ## v0.3 — fondations
