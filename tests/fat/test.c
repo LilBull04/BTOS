@@ -45,12 +45,34 @@ int main(int argc, char **argv) {
     r = fat_read(f, "/Documents/gros2.bin", &sz);
     CHECK(r && sz == 300000 && !memcmp(r, big, 300000), "relecture 300 Ko"); free(r);
     CHECK(!fat_read(f, "/Temp/a/b/c.txt", &sz), "fichier supprimé introuvable");
+    /* suppression d'un gros dossier aux noms longs (plus de 64 entrées, noms de plus de 127 caractères) */
+    for (int i = 0; i < 90; i++) {
+        char nm[300]; snprintf(nm, sizeof nm, "/Gros dossier/%03d %s.txt", i,
+            "un nom vraiment très très long qui dépasse largement les cent vingt-sept caractères pour vérifier la suppression complète");
+        CHECK(fat_write(f, nm, "z", 1), "écriture nom très long");
+    }
+    CHECK(fat_write(f, "/Gros dossier/Sous/encore/plus/bas.txt", "b", 1), "sous-dossiers profonds");
+    CHECK(fat_remove(f, "/Gros dossier"), "suppression du gros dossier");
+    CHECK(!fat_read(f, "/Gros dossier/Sous/encore/plus/bas.txt", &sz), "gros dossier bien supprimé");
+    /* disque plein : la réécriture échoue mais l'ancien contenu reste intact */
+    CHECK(fat_write(f, "/garde.txt", "ancien contenu", 14), "fichier à protéger");
+    uint32_t huge = 80u << 20;
+    uint8_t *h = calloc(1, huge);
+    CHECK(!fat_write(f, "/garde.txt", h, huge), "réécriture trop grosse refusée");
+    r = fat_read(f, "/garde.txt", &sz);
+    CHECK(r && sz == 14 && !memcmp(r, "ancien contenu", 14), "ancien contenu intact après échec"); free(r);
+    CHECK(!fat_write(f, "/trop gros.bin", h, huge), "nouveau fichier trop gros refusé");
+    CHECK(!fat_read(f, "/trop gros.bin", &sz), "pas d'entrée pour le fichier refusé");
+    free(h);
+    CHECK(fat_write(f, "/après plein.txt", "ok", 2), "écriture possible après l'échec (place rendue)");
+    CHECK(fat_remove(f, "/après plein.txt") && fat_remove(f, "/garde.txt"), "nettoyage");
     fat_unmount(f);
     f = fat_mount(&d, 2048);
     int n = 0; fat_walk(f, lister, &n);
     CHECK(n == 1 + 4 + 1 + 1 + 1 + 119 + 1, "nombre d'entrées après remontage");
     fat_unmount(f);
     fclose(img);
+    free(big);
     printf("%s (%d entrées)\n", fails ? "Des tests ont échoué." : "Tous les tests de fat.c sont réussis.", n);
     return fails != 0;
 }

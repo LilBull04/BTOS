@@ -7,6 +7,7 @@ typedef struct {
     uint8_t *data;
     uint32_t size;
     bool is_dir;
+    bool owned;          /* data alloué par kmalloc (sinon : pointe dans l'archive TAR) */
 } vfs_file_t;
 
 void vfs_init(const uint8_t *tar, size_t len);

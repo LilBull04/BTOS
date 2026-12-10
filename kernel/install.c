@@ -4,7 +4,7 @@
  *   1          table de démarrage de BTOS (« BTOSBOOT » : où sont le noyau et l'archive, résolution)
  *   2..62      deuxième étage du chargeur (boot/etape2.asm)
  *   64..       noyau (fichier ELF), puis archive des fichiers système (initrd)
- *   8192..fin  partition FAT32 « BTOS » : le disque C:\ (lisible aussi par Windows et Linux)
+ *   32768..fin partition FAT32 « BTOS » : le disque C:\ (lisible aussi par Windows et Linux)
  * Au démarrage, les fichiers de la partition sont chargés en mémoire par-dessus ceux de l'archive, puis
  * chaque modification (enregistrer, supprimer, créer un dossier) est aussi écrite sur le disque.
  * Le dossier \Systeme reste celui de l'archive (il est remplacé à chaque installation). */
@@ -12,7 +12,7 @@
 #include "vfs.h"
 #include "disk.h"
 
-#define PART_LBA 8192u
+#define PART_LBA 32768u                 /* 16 Mo réservés au chargeur, au noyau et à l'archive */
 
 static fat_t *store;
 static disk_t *store_disk;
@@ -26,9 +26,16 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 
 static bool is_system(const char *p) { return !strnicmp(p, "/Systeme", 8) && (!p[8] || p[8] == '/'); }
 
 /* ---------------------------------------------------------------- C:\ sur le disque */
-static bool st_write(const char *path, const void *data, uint32_t size) { return is_system(path) || fat_write(store, path, data, size); }
-static bool st_remove(const char *path) { return is_system(path) || fat_remove(store, path); }
-static bool st_mkdir(const char *path) { return is_system(path) || fat_mkdir(store, path); }
+static bool report(bool ok, const char *path) {
+    if (!ok) {
+        char t[200]; snprintf(t, sizeof t, "Erreur : %s n'a pas pu être enregistré sur le disque.", vfs_basename(path));
+        wm_notify(t);
+    }
+    return ok;
+}
+static bool st_write(const char *path, const void *data, uint32_t size) { return is_system(path) || report(fat_write(store, path, data, size), path); }
+static bool st_remove(const char *path) { return is_system(path) || report(fat_remove(store, path), path); }
+static bool st_mkdir(const char *path) { return is_system(path) || report(fat_mkdir(store, path), path); }
 static const vfs_store_t ops = { st_write, st_remove, st_mkdir };
 
 static void load_cb(const char *path, bool dir, const uint8_t *data, uint32_t size, void *u) {
@@ -90,6 +97,7 @@ static struct { int state, pct; char step[160]; window_t *win; } ins;
 static void progress(const char *text, int pct) {
     strncpy(ins.step, text, sizeof ins.step - 1);
     ins.pct = pct;
+    kprintf("Installation : %u%% a %u ms : %s\n", pct, ticks * 10, text);
     wm_dirty();
     wm_pump();
 }
@@ -122,13 +130,16 @@ static bool install(disk_t *d) {
     vfs_file_t *ker = vfs_find("/Systeme/noyau.elf");
     if (!mbr || !st2 || !ker || mbr->size < 440 || !initrd_data) return fail("Fichiers d'installation absents de \\Systeme.");
     if (st2->size > 61 * 512) return fail("Le chargeur de démarrage est trop gros.");
-    if (d->sectors < PART_LBA + 80000) return fail("Disque trop petit (il faut au moins 50 Mo).");
+    if (d->sectors < PART_LBA + 140000) return fail("Disque trop petit (il faut au moins 100 Mo).");
     uint32_t klba = 64, ilba = klba + (ker->size + 511) / 512 + 8;
     if (ilba + (initrd_size + 511) / 512 > PART_LBA) return fail("Le système est trop gros pour la zone de démarrage.");
     uint64_t ps = d->sectors - PART_LBA;
     uint32_t parts = ps > 0xFFFFFFF0ull ? 0xFFFFFFF0u : (uint32_t)ps;
 
-    if (store_disk == d) { vfs_set_store(0); fat_unmount(store); store = 0; store_disk = 0; }
+    if (store_disk == d) {
+        vfs_set_store(0); fat_unmount(store); store = 0; store_disk = 0;
+        strcpy(info, "C:\\ est en mémoire seulement (installation en cours ou échouée)");
+    }
 
     /* 1. chargeur, noyau, archive */
     progress("Écriture du chargeur de démarrage...", 2);

@@ -15,6 +15,7 @@ struct fat {
     uint32_t lba, spc, reserved, nfats, fatsz, root, data, nclus, cbytes;
     uint8_t fbuf[512]; uint32_t fsec; bool fdirty, fvalid;   /* un secteur de la table FAT en cache */
     uint32_t hint;                                            /* où chercher un cluster libre */
+    uint32_t fsinfo, nfree; bool info_dirty;                  /* secteur FSInfo : clusters libres */
 };
 
 static uint16_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
@@ -28,6 +29,14 @@ static uint32_t clus_sec(fat_t *f, uint32_t c) { return f->data + (c - 2) * f->s
 
 /* ================================================================ table FAT */
 static bool fat_flush(fat_t *f) {
+    if (f->info_dirty && f->fsinfo) {                         /* compteur de place libre (lu par Windows) */
+        uint8_t b[512];
+        if (rd(f, f->fsinfo, 1, b) && le32(b) == 0x41615252) {
+            w32(b + 488, f->nfree); w32(b + 492, f->hint);
+            wr(f, f->fsinfo, 1, b);
+        }
+        f->info_dirty = false;
+    }
     if (!f->fdirty) return true;
     for (uint32_t k = 0; k < f->nfats; k++) if (!wr(f, f->reserved + k * f->fatsz + f->fsec, 1, f->fbuf)) return false;
     f->fdirty = false;
@@ -63,6 +72,7 @@ static uint32_t alloc(fat_t *f, uint32_t prev) {
         if (fget(f, c) == 0) {
             fset(f, c, 0x0FFFFFFF);
             if (prev) fset(f, prev, c);
+            if (f->nfree != 0xFFFFFFFF) { f->nfree--; f->info_dirty = true; }
             f->hint = c + 1 >= f->nclus + 2 ? 2 : c + 1;
             return c;
         }
@@ -74,6 +84,7 @@ static void free_chain(fat_t *f, uint32_t c) {
     for (int guard = 0; valid(f, c) && guard < 0x1000000; guard++) {
         uint32_t n = fget(f, c);
         fset(f, c, 0);
+        if (f->nfree != 0xFFFFFFFF) { f->nfree++; f->info_dirty = true; }
         c = n;
     }
 }
@@ -350,7 +361,7 @@ bool fat_write(fat_t *f, const char *path, const void *data, uint32_t size) {
     if (!pc || !dir_load(f, pc, &d)) return false;
     bool exists = dir_find(&d, base, &e);
     if (exists && (e.e[11] & ATTR_DIR)) { dir_free(&d); return false; }
-    if (exists) free_chain(f, ent_clus(e.e));
+    uint32_t old = exists ? ent_clus(e.e) : 0;     /* libéré seulement si l'écriture réussit */
     /* données */
     uint32_t first = 0, prev = 0;
     const uint8_t *src = data;
@@ -372,7 +383,10 @@ bool fat_write(fat_t *f, const char *path, const void *data, uint32_t size) {
         w16(e.e + 20, first >> 16); w16(e.e + 26, first & 0xFFFF); w32(e.e + 28, size);
         stamp(e.e, false);
     } else if (dir_add(f, &d, base, 0x20, first, size) < 0) ok = false;
-    ok = ok && dir_save(f, &d) && fat_flush(f);
+    ok = ok && dir_save(f, &d);
+    if (ok) free_chain(f, old);
+    else free_chain(f, first);                       /* l'ancien contenu reste intact */
+    ok = fat_flush(f) && ok;
     dir_free(&d);
     return ok;
 }
@@ -408,18 +422,20 @@ bool fat_remove(fat_t *f, const char *path) {
     if (!dir_find(&d, base, &e)) { dir_free(&d); return false; }
     uint32_t c = ent_clus(e.e);
     if (e.e[11] & ATTR_DIR) {                                    /* on vide d'abord le dossier */
-        dir_t sub; ent_t se;
-        if (valid(f, c) && dir_load(f, c, &sub)) {
-            int pos = 0;
-            char names[64][128]; int nn = 0;
-            while (dir_next(&sub, &pos, &se) && nn < 64) strncpy(names[nn++], se.name, 127);
-            dir_free(&sub);
-            for (int i = 0; i < nn; i++) {
-                char child[512]; snprintf(child, sizeof child, "%s/%s", path, names[i]);
-                fat_remove(f, child);
-            }
-        }
         dir_free(&d);
+        for (int guard = 0; valid(f, c) && guard < 100000; guard++) {
+            dir_t sub; ent_t se; int pos = 0;
+            if (!dir_load(f, c, &sub)) return false;
+            bool any = dir_next(&sub, &pos, &se);
+            int cl = any ? strlen(path) + strlen(se.name) + 2 : 0;
+            char *child = any ? kmalloc(cl) : 0;
+            if (any) snprintf(child, cl, "%s/%s", path, se.name);
+            dir_free(&sub);
+            if (!any) break;
+            bool k = fat_remove(f, child);
+            kfree(child);
+            if (!k) return false;
+        }
         if (!dir_load(f, pc, &d) || !dir_find(&d, base, &e)) { dir_free(&d); return false; }
     }
     free_chain(f, c);
@@ -467,7 +483,14 @@ fat_t *fat_mount(disk_t *dk, uint32_t lba) {
     f->nclus = (tot - f->data) / f->spc;
     f->cbytes = f->spc * 512;
     f->hint = 2;
+    f->nfree = 0xFFFFFFFF;
     if (!valid(f, f->root) || f->spc > 128) { kfree(f); return 0; }
+    f->fsinfo = le16(b + 48);
+    if (f->fsinfo && f->fsinfo < f->reserved && disk_read(dk, lba + f->fsinfo, 1, b) && le32(b) == 0x41615252 && le32(b + 484) == 0x61417272) {
+        uint32_t fr = le32(b + 488), nx = le32(b + 492);
+        if (fr <= f->nclus) f->nfree = fr;
+        if (valid(f, nx)) f->hint = nx;
+    } else f->fsinfo = 0;
     return f;
 }
 
@@ -496,7 +519,7 @@ bool fat_format(disk_t *dk, uint32_t lba, uint32_t sectors) {
     if (!disk_write(dk, lba, 1, b) || !disk_write(dk, lba + 6, 1, b)) return false;
     /* FSInfo (nombre de clusters libres « inconnu ») */
     memset(b, 0, 512);
-    w32(b, 0x41615252); w32(b + 484, 0x61417272); w32(b + 488, 0xFFFFFFFF); w32(b + 492, 0xFFFFFFFF); w32(b + 508, 0xAA550000);
+    w32(b, 0x41615252); w32(b + 484, 0x61417272); w32(b + 488, nclus - 1); w32(b + 492, 3); w32(b + 508, 0xAA550000);
     if (!disk_write(dk, lba + 1, 1, b) || !disk_write(dk, lba + 7, 1, b)) return false;
     /* tables FAT vides (et le reste de la zone réservée) */
     uint8_t *z = kcalloc(64 * 512);
