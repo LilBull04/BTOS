@@ -71,3 +71,35 @@ const char *vfs_basename(const char *path) {
     for (const char *p = path; *p; p++) if (*p == '/' && p[1]) b = p + 1;
     return b;
 }
+
+/* supprime un fichier ou un dossier (avec son contenu) ; renvoie le nombre d'entrées supprimées */
+int vfs_remove(const char *path) {
+    int removed = 0, pl = strlen(path);
+    for (int i = 0; i < nfiles; ) {
+        const char *n = files[i].name;
+        if (!stricmp(n, path) || (!strnicmp(n, path, pl) && n[pl] == '/')) {
+            memmove(&files[i], &files[i + 1], (nfiles - i - 1) * sizeof(vfs_file_t));
+            nfiles--; removed++;
+        } else i++;
+    }
+    return removed;
+}
+
+/* crée un dossier (et ses parents) */
+bool vfs_mkdir(const char *path) {
+    char p[128]; strncpy(p, path, sizeof p);
+    for (char *c = p + 1;; c++) {
+        if (*c == '/' || !*c) {
+            char save = *c; *c = 0;
+            if (!vfs_find(p)) {
+                if (nfiles >= VFS_MAX) return false;
+                vfs_file_t *f = &files[nfiles++];
+                strncpy(f->name, p, sizeof f->name);
+                f->is_dir = true; f->data = 0; f->size = 0;
+            }
+            *c = save;
+            if (!save) break;
+        }
+    }
+    return true;
+}
