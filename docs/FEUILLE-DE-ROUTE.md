@@ -42,9 +42,9 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | Vérification des certificats (X.509, RSA, ECDSA P-256, autorités racines) | |
 | Robustesse : bornes dans pe.c, mem.c, net.c, tls.c (correctifs prêts) | Nathan (+ son Claude) | voir ticket #1 |
 | Test réel de Google, YouTube, Wikipédia | Nathan (+ son Claude) | voir ticket #2 | pour garantir l'identité des sites |
-| TLS 1.2 (anciens serveurs) et compression gzip | | |
-| Images dans le navigateur (PNG, JPEG, GIF) | LilBull04 (+ son Claude) | |
-| CSS de base (couleurs, marges, tailles) | | |
+| TLS 1.2 (anciens serveurs) et compression gzip | | gzip : décompression prête (`gzip_inflate`, inflate.c), reste à la brancher dans `http_get` |
+| Images dans le navigateur (PNG, JPEG, GIF) | LilBull04 (+ son Claude) | JPEG et PNG faits (png.c, inflate.c) ; restent GIF, WebP, SVG |
+| ~~CSS de base (couleurs, marges, tailles)~~ | LilBull04 (+ son Claude) | fait : css.c (branche feat/navigateur-css) ; restent colonnes côte à côte (grid, float), images de fond, bordures |
 | JavaScript : expressions régulières, Promise/async, Map/Set, getters/setters complets | LilBull04 (+ son Claude) | |
 | DOM complet (createElement, appendChild, événements) + CSS de base | | nécessaire pour les sites modernes |
 | Lecture vidéo YouTube : flux MP4 (H.264) + AAC, pilote son | | pour regarder les vidéos sans l'écran distant |

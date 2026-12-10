@@ -5,6 +5,7 @@
 #include "net.h"
 #include "tls.h"
 #include "jpeg.h"
+#include "png.h"
 #include "js.h"
 #include "jsrun.h"
 #include "vfs.h"
@@ -1831,9 +1832,11 @@ static void load_images(window_t *w) {
         bool ok = http_get(host, port, path, https, &r);
         if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
         im->state = IMG_FAIL;
-        if (ok && r.status == 200 && r.len > 4 && r.body[0] == 0xFF && r.body[1] == 0xD8) {
-            int iw, ih;
-            uint32_t *px = jpeg_decode(r.body, r.len, &iw, &ih);
+        if (ok && r.status == 200 && r.len > 8) {
+            int iw = 0, ih = 0;
+            uint32_t *px = 0;
+            if (r.body[0] == 0xFF && r.body[1] == 0xD8) px = jpeg_decode(r.body, r.len, &iw, &ih);
+            else if (r.body[0] == 0x89 && r.body[1] == 'P' && r.body[2] == 'N' && r.body[3] == 'G') px = png_decode(r.body, r.len, &iw, &ih);
             if (px) { im->px = px; im->nw = iw; im->nh = ih; im->state = IMG_OK; good++; }
         }
         if (ok) kfree(r.body);
@@ -1939,8 +1942,11 @@ static void draw_img(surface_t *s, img_t *im, int x, int y, int w, int h, bool h
         for (int i = inset; i < w - inset; i++) {
             int tx = x + i;
             if (tx < k.x || tx >= k.x + k.w) continue;
-            uint32_t c = srow[i * im->nw / w];
-            s->px[ty * s->w + tx] = hover ? blend(c, RGB(255, 255, 255), 30) : c;
+            uint32_t c = srow[i * im->nw / w], a = c >> 24;      /* PNG : transparence */
+            if (!a) continue;
+            uint32_t *dst = &s->px[ty * s->w + tx];
+            uint32_t v = a == 255 ? c : blend(*dst, c, a);
+            *dst = hover ? blend(v, RGB(255, 255, 255), 30) : v;
         }
     }
 }

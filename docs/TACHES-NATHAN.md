@@ -74,3 +74,15 @@ puis vérifie que `/tmp/son.wav` contient bien le 440 Hz (par exemple avec Pytho
 ## Quand c'est fini
 
 Pull request `feat/son-ac97` → `main`, avec le résultat du test. Prévenez Allan dans l'issue.
+
+## Nouveau (branche `feat/navigateur-css`) : CSS, PNG et gzip
+
+Allan a ajouté au navigateur un moteur CSS (`kernel/css.c`, tests : `sh tests/css/lancer.sh`) et un décodeur PNG
+(`kernel/png.c` + `kernel/inflate.c`, tests : `sh tests/png/lancer.sh`). Ces fichiers ne touchent pas à net.c.
+
+**Tâche pour toi (net.c est ton fichier)** : brancher la compression gzip dans `http_get`.
+- Envoyer `Accept-Encoding: gzip` dans la requête.
+- Si la réponse contient `Content-Encoding: gzip`, remplacer le corps par
+  `gzip_inflate(body, len, &n, 16 << 20)` (déclaré dans `inflate.h`, renvoie un tampon à libérer avec `kfree`, ou NULL).
+- Si `gzip_inflate` échoue, renvoyer une erreur claire plutôt que des octets compressés.
+Les pages arriveront 3 à 5 fois plus vite (moins de données dans la pile TCP).
