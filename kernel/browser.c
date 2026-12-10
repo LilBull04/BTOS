@@ -401,6 +401,8 @@ static void layout(browser_t *b, int width) {
             if (is(name, "pre")) { vgap(&L, 8); L.pre += close ? -1 : 1; if (L.pre < 0) L.pre = 0; continue; }
             if (is(name, "a")) {
                 if (close) { L.link = -1; continue; }
+                /* deux liens qui se suivent : les sites les séparent avec du CSS, on met un espace */
+                if (b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
                 char href[480];
                 if (attr(tag, tlen, "href", href, sizeof href) && b->nlinks < 4000) {
                     if (b->nlinks == b->cap_links) {
@@ -622,7 +624,7 @@ static void load(window_t *w, const char *url_in) {
             }
             int text, scripts;
             page_stats((char *)r.body, r.len, &text, &scripts);
-            if (scripts >= 3 && text < 400) {
+            if ((scripts >= 3 && text < 400) || (scripts >= 15 && text < 3000)) {
                 int nl; char *h = js_banner(host, (char *)r.body, r.len, &nl);
                 set_html(b, h, nl); kfree(h);
             } else set_html(b, (char *)r.body, r.len);
