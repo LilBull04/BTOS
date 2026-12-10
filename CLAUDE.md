@@ -1,4 +1,4 @@
-# CLAUDE.md — règles du projet PrismeOS
+# CLAUDE.md — règles du projet BTOS
 
 Ce fichier est lu automatiquement par Claude Code. Il sert de contexte commun aux deux
 développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une décision change.
@@ -12,7 +12,7 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   texte sombre sur verre clair, accent bleu `RGB(80,120,255)`. Rester cohérent avec `wm.c`.
 - Langue : interface, messages et commentaires **en français**.
 
-## Architecture (v0.1)
+## Architecture (v0.2)
 - x86 32 bits, mode protégé, pas encore de pagination ni de multitâche (tout en anneau 0).
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
@@ -21,6 +21,11 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
   **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.
   Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
+- Réseau : net.c (RTL8139 interrogée en boucle, pas d'IRQ). Les attentes réseau appellent `net_idle` (= `wm_pump`)
+  pour que l'interface reste fluide. TCP client : une seule connexion à la fois.
+- Navigateur : browser.c, analyse HTML tolérante → liste de « runs » (morceaux de texte positionnés), recalculée si la largeur change.
+- Curseur : dessiné directement dans le framebuffer (`gfx_fb_plot`), jamais dans `screen`. Un mouvement de souris
+  sans changement visuel ne déclenche pas de recomposition : les fenêtres peuvent fournir `hover()` pour le signaler.
 - Chaînes : UTF-8 dans le code ; les octets Latin-1 isolés (claviers, .exe) sont aussi acceptés par `utf8_next`.
 
 ## Conventions
@@ -35,6 +40,6 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   qui prend quoi (colonne « Qui »).
 
 ## Commandes
-- `make` : construit `build/prismeos.iso`
+- `make` : construit `build/btos.iso`
 - `make run` : lance dans QEMU (journal du noyau sur le terminal via le port série)
 - `make fonts` : régénère les polices (Python + Pillow)

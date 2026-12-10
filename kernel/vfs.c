@@ -1,4 +1,4 @@
-/* PrismeOS — système de fichiers en mémoire, initialisé depuis une archive TAR chargée au démarrage */
+/* BTOS — système de fichiers en mémoire, initialisé depuis une archive TAR chargée au démarrage */
 #include "vfs.h"
 
 static vfs_file_t files[VFS_MAX];

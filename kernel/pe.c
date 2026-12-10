@@ -1,6 +1,6 @@
-/* PrismeOS — chargeur de programmes Windows (.exe, format PE32) et première couche
+/* BTOS — chargeur de programmes Windows (.exe, format PE32) et première couche
  * de compatibilité Win32. Les fonctions de kernel32.dll / user32.dll sont réimplémentées
- * ici, de zéro, au-dessus des services de PrismeOS. */
+ * ici, de zéro, au-dessus des services de BTOS. */
 #include "wm.h"
 #include "vfs.h"
 #include "pe.h"
@@ -212,7 +212,7 @@ int pe_run(const char *path, window_t *out) {
 
     /* 3. résolution des imports vers notre couche Win32 */
     int missing = 0;
-    int mlen = snprintf(msg, sizeof msg, "Fonctions Windows pas encore disponibles dans PrismeOS :\n");
+    int mlen = snprintf(msg, sizeof msg, "Fonctions Windows pas encore disponibles dans BTOS :\n");
     if (opt->ndirs > 1 && opt->dirs[1].size) {
         for (import_desc_t *imp = (import_desc_t *)(image + opt->dirs[1].rva); imp->name; imp++) {
             const char *dll = (const char *)image + imp->name;

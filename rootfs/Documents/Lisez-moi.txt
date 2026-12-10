@@ -1,6 +1,6 @@
-Bienvenue dans PrismeOS !
+Bienvenue dans BTOS !
 
-PrismeOS est un système d'exploitation écrit entièrement de zéro :
+BTOS est un système d'exploitation écrit entièrement de zéro :
 il ne repose ni sur Linux, ni sur Windows.
 
 Ce que vous pouvez essayer :

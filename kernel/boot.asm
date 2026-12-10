@@ -1,4 +1,4 @@
-; PrismeOS — point d'entrée du noyau (x86, 32 bits, Multiboot 1)
+; BTOS — point d'entrée du noyau (x86, 32 bits, Multiboot 1)
 ; GRUB nous charge en mode protégé et nous fournit un framebuffer graphique.
 
 MB_MAGIC    equ 0x1BADB002

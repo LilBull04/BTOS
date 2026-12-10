@@ -1,0 +1,34 @@
+/* BTOS — pile réseau écrite de zéro : Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP */
+#pragma once
+#include "kernel.h"
+
+typedef struct {
+    bool up;                 /* carte détectée */
+    bool configured;         /* adresse obtenue par DHCP */
+    uint8_t mac[6];
+    uint32_t ip, mask, gateway, dns;   /* ordre réseau (big-endian) */
+    const char *card;
+} net_info_t;
+extern net_info_t net;
+
+void net_init(void);
+void net_poll(void);                         /* traite les paquets reçus (appelé par la boucle principale) */
+bool net_dhcp(void);
+void ip_str(uint32_t ip, char *out);
+bool ip_parse(const char *s, uint32_t *ip);
+
+int  net_ping(uint32_t ip, int timeout_ms);  /* renvoie la latence en ms, -1 si pas de réponse */
+bool dns_resolve(const char *host, uint32_t *ip);
+
+/* TCP client (une connexion à la fois) */
+bool tcp_connect(uint32_t ip, uint16_t port);
+bool tcp_send(const void *data, int len);
+int  tcp_recv_all(uint8_t **out, int max, int timeout_ms);   /* lit jusqu'à la fermeture ; renvoie la taille */
+void tcp_close(void);
+
+/* HTTP */
+typedef struct { int status; char location[512]; char ctype[64]; uint8_t *body; int len; char error[128]; } http_resp_t;
+bool http_get(const char *host, uint16_t port, const char *path, http_resp_t *r);
+
+/* attente « active » qui garde l'interface réactive pendant les opérations réseau */
+extern void (*net_idle)(void);

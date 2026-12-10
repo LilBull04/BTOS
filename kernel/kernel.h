@@ -1,4 +1,4 @@
-/* PrismeOS — déclarations communes du noyau */
+/* BTOS — déclarations communes du noyau */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -13,7 +13,9 @@ size_t strlen(const char *s);
 int   strcmp(const char *a, const char *b);
 int   strncmp(const char *a, const char *b, size_t n);
 int   stricmp(const char *a, const char *b);
+int   strnicmp(const char *a, const char *b, size_t n);
 char *strcpy(char *d, const char *s);
+char *strstr(const char *h, const char *n);
 char *strncpy(char *d, const char *s, size_t n);
 int   snprintf(char *buf, size_t n, const char *fmt, ...);
 int   vsnprintf(char *buf, size_t n, const char *fmt, __builtin_va_list ap);
@@ -51,7 +53,7 @@ enum { KEY_UP = 0x100, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_DEL
 void kbd_init(void);
 int  kbd_get(void);                       /* -1 si vide ; sinon caractère Latin-1 ou KEY_* */
 
-typedef struct { int dx, dy; uint8_t buttons; } mouse_evt_t;
+typedef struct { int dx, dy, dz; uint8_t buttons; } mouse_evt_t;
 void mouse_init(void);
 bool mouse_get(mouse_evt_t *e);
 

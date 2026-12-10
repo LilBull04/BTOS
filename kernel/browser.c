@@ -1,0 +1,771 @@
+/* BTOS — Navigateur web écrit de zéro.
+ * Chargement HTTP via la pile réseau de BTOS, analyse HTML tolérante, mise en page
+ * (titres, paragraphes, listes, liens, texte préformaté), historique, molette. */
+#include "wm.h"
+#include "net.h"
+
+static const uint32_t INK = RGB(20, 24, 40);
+static const uint32_t LINK = RGB(60, 90, 230);
+static const uint32_t ACC = RGB(80, 120, 255);
+#define HOME "btos:accueil"
+
+/* ================================================================ structures */
+enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_BULLET = 254, F_HR = 255 };
+typedef struct { int x, y; int off, len; uint8_t font; uint32_t color; int16_t link; } run_t;
+
+typedef struct {
+    char url[512], title[128];
+    char *html; int html_len;
+    /* mise en page */
+    run_t *runs; int nruns, cap_runs;
+    char *pool; int pool_len, pool_cap;
+    char **links; int nlinks, cap_links;
+    int doc_h, laid_w, scroll;
+    /* interface */
+    char addr[512]; int addr_len; bool addr_focus, addr_fresh;
+    char hist[32][512]; int nhist, pos;
+    int hover_link;
+    bool loading;
+    char status[160];
+} browser_t;
+
+static const font_t *fnt(int f) {
+    switch (f) { case F_BOLD: return font_bold; case F_H1: return font_big; case F_H2: return font_h2; case F_MONO: return font_mono; }
+    return font_ui;
+}
+
+/* ================================================================ pages internes */
+static const char *home_html =
+    "<title>Accueil</title>"
+    "<h1>Navigateur BTOS</h1>"
+    "<p>Bienvenue ! Ce navigateur a été écrit de zéro pour BTOS : la pile réseau (TCP/IP), "
+    "le chargement des pages et l'affichage sont faits maison.</p>"
+    "<p>Tapez une adresse ou des mots-clés dans la barre en haut, puis appuyez sur Entrée.</p>"
+    "<h2>Sites à essayer</h2>"
+    "<ul>"
+    "<li><a href=\"http://info.cern.ch/hypertext/WWW/TheProject.html\">info.cern.ch</a> : le tout premier site web de l'histoire (1991)</li>"
+    "<li><a href=\"http://frogfind.com\">FrogFind</a> : moteur de recherche conçu pour les navigateurs légers</li>"
+    "<li><a href=\"http://68k.news\">68k.news</a> : l'actualité du jour, en version légère</li>"
+    "<li><a href=\"http://neverssl.com\">neverssl.com</a> : page de test sans chiffrement</li>"
+    "<li><a href=\"http://example.com\">example.com</a> : la page d'exemple officielle du web</li>"
+    "<li><a href=\"http://textfiles.com\">textfiles.com</a> : archives de textes des années 80-90</li>"
+    "</ul>"
+    "<h2>Bon à savoir</h2>"
+    "<ul>"
+    "<li>Les sites sécurisés (https) ne sont pas encore pris en charge : le chiffrement TLS est la prochaine étape.</li>"
+    "<li>Pas encore d'images ni de JavaScript : le texte et les liens s'affichent.</li>"
+    "<li>Raccourcis : molette ou flèches pour défiler, Retour arrière pour revenir en arrière.</li>"
+    "</ul>";
+
+/* ================================================================ outils URL */
+static bool starts(const char *s, const char *p) { return !strnicmp(s, p, strlen(p)); }
+
+static void url_encode(const char *s, char *out, int max) {
+    int n = 0;
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *s && n < max - 4; s++) {
+        uint8_t c = *s;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') out[n++] = c;
+        else if (c == ' ') out[n++] = '+';
+        else { out[n++] = '%'; out[n++] = hex[c >> 4]; out[n++] = hex[c & 15]; }
+    }
+    out[n] = 0;
+}
+
+/* « http://hote:port/chemin » -> composants */
+static bool url_split(const char *url, char *host, int *port, char *path) {
+    if (!starts(url, "http://")) return false;
+    const char *p = url + 7;
+    int i = 0;
+    while (*p && *p != '/' && *p != ':' && *p != '?' && i < 250) host[i++] = *p++;
+    host[i] = 0;
+    *port = 80;
+    if (*p == ':') { p++; *port = 0; while (*p >= '0' && *p <= '9') *port = *port * 10 + *p++ - '0'; }
+    if (*p == '/') strncpy(path, p, 400);
+    else snprintf(path, 400, "/%s", p);
+    for (char *c = path; *c; c++) if (*c == '#') { *c = 0; break; }
+    return host[0] != 0;
+}
+
+static void normalize_path(char *url) {
+    char *start = strstr(url, "://");
+    if (!start) return;
+    char *path = start + 3;
+    while (*path && *path != '/') path++;
+    if (!*path) return;
+    char out[512]; int n = 0;
+    char *q = path; char *query = 0;
+    for (char *c = path; *c; c++) if (*c == '?') { query = c; break; }
+    while (*q && q != query && n < 500) {
+        if (q[0] == '/' && q[1] == '.' && q[2] == '.' && (q[3] == '/' || q[3] == 0 || q + 3 == query)) {
+            while (n > 0 && out[n - 1] != '/') n--;
+            if (n > 0) n--;
+            q += 3;
+            continue;
+        }
+        if (q[0] == '/' && q[1] == '.' && (q[2] == '/' || q + 2 == query)) { q += 2; continue; }
+        out[n++] = *q++;
+    }
+    if (!n) out[n++] = '/';
+    out[n] = 0;
+    char tail[512] = "";
+    if (query) strncpy(tail, query, sizeof tail);
+    snprintf(path, 512 - (path - url), "%s%s", out, tail);
+}
+
+static bool url_resolve(const char *base, const char *href, char *out, int max) {
+    while (*href == ' ') href++;
+    if (!*href || href[0] == '#' || starts(href, "javascript:") || starts(href, "mailto:")) return false;
+    if (starts(href, "http://") || starts(href, "https://") || starts(href, "btos:")) { strncpy(out, href, max); return true; }
+    if (href[0] == '/' && href[1] == '/') { snprintf(out, max, "http:%s", href); return true; }
+    if (!starts(base, "http://")) return false;
+    const char *hs = base + 7, *he = hs;
+    while (*he && *he != '/' && *he != '?') he++;
+    if (href[0] == '/') snprintf(out, max, "%.*s%s", (int)(he - base), base, href);
+    else if (href[0] == '?') {
+        const char *q = he; while (*q && *q != '?') q++;
+        snprintf(out, max, "%.*s%s", (int)(q - base), base, href);
+    } else {
+        const char *q = he, *slash = he;
+        while (*q && *q != '?') { if (*q == '/') slash = q; q++; }
+        if (slash == he && *he != '/') snprintf(out, max, "%.*s/%s", (int)(he - base), base, href);
+        else snprintf(out, max, "%.*s/%s", (int)(slash - base), base, href);
+    }
+    normalize_path(out);
+    return true;
+}
+
+/* ================================================================ mise en page HTML */
+typedef struct {
+    browser_t *b;
+    int left, right, x, y, indent;
+    int line_first;          /* premier run de la ligne courante */
+    int line_h;
+    bool space, line_empty;
+    int gap;                 /* espace vertical déjà ajouté (évite les doublons) */
+    int heading, bold, mono, pre, link;
+    int list_n[8]; int list_depth;
+    char word[512]; int wlen;
+    uint32_t color;
+} lay_t;
+
+static int cur_font(lay_t *L) {
+    if (L->heading == 1) return F_H1;
+    if (L->heading == 2) return F_H2;
+    if (L->heading >= 3) return F_BOLD;
+    if (L->mono || L->pre) return F_MONO;
+    if (L->bold) return F_BOLD;
+    return F_UI;
+}
+
+static int pool_add(browser_t *b, const char *s, int n) {
+    if (b->pool_len + n + 1 > b->pool_cap) {
+        int nc = b->pool_cap ? b->pool_cap * 2 : 65536;
+        while (nc < b->pool_len + n + 1) nc *= 2;
+        char *np = kmalloc(nc);
+        if (b->pool) { memcpy(np, b->pool, b->pool_len); kfree(b->pool); }
+        b->pool = np; b->pool_cap = nc;
+    }
+    int off = b->pool_len;
+    memcpy(b->pool + off, s, n);
+    b->pool[off + n] = 0;
+    b->pool_len += n + 1;
+    return off;
+}
+
+static run_t *run_add(browser_t *b) {
+    if (b->nruns == b->cap_runs) {
+        int nc = b->cap_runs ? b->cap_runs * 2 : 1024;
+        run_t *nr = kmalloc(nc * sizeof *nr);
+        if (b->runs) { memcpy(nr, b->runs, b->nruns * sizeof *nr); kfree(b->runs); }
+        b->runs = nr; b->cap_runs = nc;
+    }
+    return &b->runs[b->nruns++];
+}
+
+static void finish_line(lay_t *L) {
+    browser_t *b = L->b;
+    int asc = 0, h = 0;
+    for (int i = L->line_first; i < b->nruns; i++) {
+        if (b->runs[i].font >= F_BULLET) continue;
+        const font_t *f = fnt(b->runs[i].font);
+        if (f->ascent > asc) asc = f->ascent;
+        if (f->height > h) h = f->height;
+    }
+    if (!h) h = fnt(cur_font(L))->height;
+    for (int i = L->line_first; i < b->nruns; i++)
+        if (b->runs[i].font == F_BULLET) b->runs[i].y = L->y + asc * 6 / 10;
+        else if (b->runs[i].font != F_HR) b->runs[i].y = L->y + asc - fnt(b->runs[i].font)->ascent;
+    L->y += h + 4;
+    L->line_first = b->nruns;
+}
+
+static void newline(lay_t *L, bool force) {
+    if (L->line_empty && !force) return;
+    finish_line(L);
+    L->x = L->left + L->indent;
+    L->line_empty = true;
+    L->space = false;
+    L->gap = 0;
+}
+
+static void vgap(lay_t *L, int g) {
+    newline(L, false);
+    if (L->gap < g) { L->y += g - L->gap; L->gap = g; }
+}
+
+static void emit(lay_t *L, const char *s, int n, uint32_t color) {
+    if (!n) return;
+    browser_t *b = L->b;
+    int f = cur_font(L);
+    char tmp[512]; memcpy(tmp, s, n); tmp[n] = 0;
+    int w = text_width(fnt(f), tmp);
+    int sp = L->space && !L->line_empty ? fnt(f)->glyphs[0].adv : 0;
+    if (!L->pre && !L->line_empty && L->x + sp + w > L->right) { newline(L, false); sp = 0; }
+    L->x += sp;
+    run_t *r = run_add(b);
+    r->x = L->x; r->y = L->y; r->off = pool_add(b, s, n); r->len = n; r->font = f;
+    r->color = L->link >= 0 ? LINK : color; r->link = L->link;
+    L->x += w;
+    L->line_empty = false; L->space = false; L->gap = 0;
+}
+
+static void flush_word(lay_t *L) {
+    if (L->wlen) { emit(L, L->word, L->wlen, L->color); L->wlen = 0; }
+}
+
+static void put_cp(lay_t *L, int cp) {
+    if (L->wlen > 500) flush_word(L);
+    if (cp > 255) {
+        const char *rep = "?";
+        if (cp == 0x2019 || cp == 0x2018) rep = "'";
+        else if (cp == 0x201C || cp == 0x201D) rep = "\"";
+        else if (cp == 0x2013 || cp == 0x2014) rep = "-";
+        else if (cp == 0x2026) rep = "...";
+        else if (cp == 0x2022) rep = "\xc2\xb7";
+        else if (cp == 0x20AC) rep = "EUR";
+        else if (cp == 0x2192) rep = "->";
+        int n = strlen(rep); memcpy(L->word + L->wlen, rep, n); L->wlen += n;
+        return;
+    }
+    if (cp < 0x80) L->word[L->wlen++] = cp;
+    else { L->word[L->wlen++] = 0xC0 | (cp >> 6); L->word[L->wlen++] = 0x80 | (cp & 0x3F); }
+}
+
+static int entity(const char **pp) {
+    const char *p = *pp + 1;
+    static const struct { const char *n; int cp; } ents[] = {
+        {"amp",'&'},{"lt",'<'},{"gt",'>'},{"quot",'"'},{"apos",'\''},{"nbsp",' '},{"eacute",0xE9},{"egrave",0xE8},
+        {"ecirc",0xEA},{"euml",0xEB},{"agrave",0xE0},{"acirc",0xE2},{"ccedil",0xE7},{"ugrave",0xF9},{"ucirc",0xFB},
+        {"ocirc",0xF4},{"icirc",0xEE},{"iuml",0xEF},{"Eacute",0xC9},{"Agrave",0xC0},{"copy",0xA9},{"reg",0xAE},
+        {"laquo",0xAB},{"raquo",0xBB},{"middot",0xB7},{"deg",0xB0},{"hellip",0x2026},{"mdash",0x2014},{"ndash",0x2013},
+        {"rsquo",0x2019},{"lsquo",0x2018},{"ldquo",0x201C},{"rdquo",0x201D},{"euro",0x20AC},{"bull",0x2022},{"times",0xD7},
+        {"uuml",0xFC},{"ouml",0xF6},{"auml",0xE4},{"szlig",0xDF},{"ntilde",0xF1},{"rarr",0x2192},
+    };
+    if (*p == '#') {
+        p++;
+        int v = 0, hex = (*p == 'x' || *p == 'X');
+        if (hex) p++;
+        while ((*p >= '0' && *p <= '9') || (hex && ((*p | 32) >= 'a' && (*p | 32) <= 'f'))) {
+            v = v * (hex ? 16 : 10) + (*p <= '9' ? *p - '0' : (*p | 32) - 'a' + 10); p++;
+        }
+        if (*p == ';') p++;
+        *pp = p;
+        return v ? v : '?';
+    }
+    for (unsigned i = 0; i < sizeof ents / sizeof *ents; i++) {
+        int l = strlen(ents[i].n);
+        if (!strncmp(p, ents[i].n, l) && p[l] == ';') { *pp = p + l + 1; return ents[i].cp; }
+    }
+    *pp += 1;
+    return '&';
+}
+
+/* lit un attribut (href, alt…) dans le texte d'une balise */
+static bool attr(const char *tag, int tlen, const char *name, char *out, int max) {
+    int nl = strlen(name);
+    for (int i = 0; i + nl < tlen; i++) {
+        if (strnicmp(tag + i, name, nl) || (i && tag[i - 1] != ' ' && tag[i - 1] != '\n' && tag[i - 1] != '\t')) continue;
+        int j = i + nl;
+        while (j < tlen && tag[j] == ' ') j++;
+        if (j >= tlen || tag[j] != '=') continue;
+        j++;
+        while (j < tlen && tag[j] == ' ') j++;
+        char q = (tag[j] == '"' || tag[j] == '\'') ? tag[j++] : 0;
+        int n = 0;
+        while (j < tlen && n < max - 1 && (q ? tag[j] != q : (tag[j] != ' ' && tag[j] != '>'))) {
+            if (tag[j] == '&' && !strncmp(tag + j, "&amp;", 5)) { out[n++] = '&'; j += 5; continue; }
+            out[n++] = tag[j++];
+        }
+        out[n] = 0;
+        return true;
+    }
+    return false;
+}
+
+static bool is(const char *name, const char *t) { return !stricmp(name, t); }
+
+static void layout(browser_t *b, int width) {
+    b->nruns = 0; b->pool_len = 0;
+    for (int i = 0; i < b->nlinks; i++) kfree(b->links[i]);
+    b->nlinks = 0;
+    b->title[0] = 0;
+    lay_t L; memset(&L, 0, sizeof L);
+    L.b = b; L.left = 28; L.right = width - 28; L.x = L.left; L.y = 22;
+    L.line_empty = true; L.link = -1; L.color = INK;
+    bool in_title = false, in_head = false;
+    int tl = 0;
+    const char *p = b->html, *end = b->html + b->html_len;
+    while (p < end && *p) {
+        if (*p == '<') {
+            if (!strncmp(p, "<!--", 4)) { const char *e = p + 4; while (e + 3 <= end && strncmp(e, "-->", 3)) e++; p = e + 3; continue; }
+            const char *s = p + 1;
+            bool close = *s == '/';
+            if (close) s++;
+            if (!((*s | 32) >= 'a' && (*s | 32) <= 'z') && *s != '!') { put_cp(&L, '<'); p++; continue; }
+            char name[16]; int n = 0;
+            while (s < end && (((*s | 32) >= 'a' && (*s | 32) <= 'z') || (*s >= '0' && *s <= '9') || *s == '!') && n < 15) name[n++] = *s++;
+            name[n] = 0;
+            const char *tag = s; const char *e = s;
+            char q = 0;
+            while (e < end && (q || *e != '>')) { if (*e == '"' || *e == '\'') q = q == *e ? 0 : (q ? q : *e); e++; }
+            int tlen = e - tag;
+            p = e < end ? e + 1 : end;
+
+            /* balises dont le contenu est ignoré */
+            if (!close && (is(name, "script") || is(name, "style") || is(name, "noscript") || is(name, "svg") || is(name, "template"))) {
+                char endtag[24]; snprintf(endtag, sizeof endtag, "</%s", name);
+                int el = strlen(endtag);
+                while (p < end && strnicmp(p, endtag, el)) p++;
+                while (p < end && *p != '>') p++;
+                if (p < end) p++;
+                continue;
+            }
+            if (is(name, "title")) { in_title = !close; continue; }
+            if (is(name, "head")) { in_head = !close; continue; }
+            if (is(name, "body")) { in_head = false; continue; }
+            if (in_head) continue;
+
+            bool block = is(name, "p") || is(name, "div") || is(name, "section") || is(name, "article") || is(name, "header")
+                || is(name, "footer") || is(name, "nav") || is(name, "main") || is(name, "form") || is(name, "aside")
+                || is(name, "table") || is(name, "center") || is(name, "address") || is(name, "figure") || is(name, "dl")
+                || is(name, "dt") || is(name, "dd") || is(name, "tr") || is(name, "fieldset");
+            flush_word(&L);
+            if (block) { vgap(&L, is(name, "p") || is(name, "table") ? 10 : 2); if (is(name, "dd")) L.x += 24; continue; }
+            if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) {
+                vgap(&L, close ? 8 : 16);
+                L.heading = close ? 0 : name[1] - '0';
+                continue;
+            }
+            if (is(name, "br")) { if (L.line_empty) L.y += fnt(cur_font(&L))->height + 4; newline(&L, false); continue; }
+            if (is(name, "hr")) {
+                vgap(&L, 8);
+                run_t *r = run_add(b); r->x = L.left; r->y = L.y; r->len = L.right - L.left; r->font = F_HR; r->link = -1; r->off = 0; r->color = 0;
+                L.y += 10; L.gap = 10;
+                continue;
+            }
+            if (is(name, "ul") || is(name, "ol") || is(name, "blockquote")) {
+                vgap(&L, L.list_depth ? 2 : 8);
+                if (!close) { if (L.list_depth < 8) L.list_n[L.list_depth] = is(name, "ol") ? 1 : 0; L.list_depth++; L.indent += 26; }
+                else { if (L.list_depth) L.list_depth--; L.indent -= 26; if (L.indent < 0) L.indent = 0; }
+                L.x = L.left + L.indent;
+                continue;
+            }
+            if (is(name, "li")) {
+                if (close) { newline(&L, false); continue; }
+                newline(&L, false);
+                L.gap = 0; L.y += 3;
+                int d = L.list_depth ? L.list_depth - 1 : 0;
+                char bullet[12];
+                run_t *r = run_add(b);
+                if (d < 8 && L.list_n[d]) {
+                    snprintf(bullet, sizeof bullet, "%d.", L.list_n[d]++);
+                    int bw = text_width(fnt(cur_font(&L)), bullet);
+                    r->x = L.left + L.indent - bw - 8; r->off = pool_add(b, bullet, strlen(bullet)); r->len = strlen(bullet);
+                    r->font = cur_font(&L);
+                } else { r->x = L.left + L.indent - 14; r->off = 0; r->len = 0; r->font = F_BULLET; }
+                r->y = L.y; r->color = ACC; r->link = -1;
+                L.x = L.left + L.indent;
+                continue;
+            }
+            if (is(name, "td") || is(name, "th")) { if (!close && !L.line_empty) { L.x += 18; L.space = false; } if (is(name, "th")) L.bold += close ? -1 : 1; continue; }
+            if (is(name, "b") || is(name, "strong")) { L.bold += close ? -1 : 1; if (L.bold < 0) L.bold = 0; continue; }
+            if (is(name, "code") || is(name, "tt") || is(name, "kbd") || is(name, "samp")) { L.mono += close ? -1 : 1; if (L.mono < 0) L.mono = 0; continue; }
+            if (is(name, "pre")) { vgap(&L, 8); L.pre += close ? -1 : 1; if (L.pre < 0) L.pre = 0; continue; }
+            if (is(name, "a")) {
+                if (close) { L.link = -1; continue; }
+                char href[480];
+                if (attr(tag, tlen, "href", href, sizeof href) && b->nlinks < 4000) {
+                    if (b->nlinks == b->cap_links) {
+                        int nc = b->cap_links ? b->cap_links * 2 : 128;
+                        char **nl = kmalloc(nc * sizeof *nl);
+                        if (b->links) { memcpy(nl, b->links, b->nlinks * sizeof *nl); kfree(b->links); }
+                        b->links = nl; b->cap_links = nc;
+                    }
+                    b->links[b->nlinks] = kmalloc(strlen(href) + 1);
+                    strcpy(b->links[b->nlinks], href);
+                    L.link = b->nlinks++;
+                }
+                continue;
+            }
+            if (is(name, "img")) {
+                char alt[120];
+                if (attr(tag, tlen, "alt", alt, sizeof alt) && alt[0]) {
+                    char t[130]; snprintf(t, sizeof t, "[%s]", alt);
+                    if (L.space && !L.line_empty) L.space = true;
+                    emit(&L, t, strlen(t), RGBA(20, 24, 40, 130));
+                    L.space = true;
+                }
+                continue;
+            }
+            if (is(name, "input") && !close) {
+                char v[80];
+                if (attr(tag, tlen, "value", v, sizeof v) && v[0]) { char t[90]; snprintf(t, sizeof t, "[%s]", v); emit(&L, t, strlen(t), RGBA(20, 24, 40, 130)); L.space = true; }
+                continue;
+            }
+            continue;
+        }
+
+        /* texte */
+        int cp;
+        if (*p == '&') cp = entity(&p);
+        else cp = utf8_next(&p);
+        if (in_title) { if (tl < 120) { if (cp == '\n' || cp == '\t') cp = ' '; if (cp < 256 && cp >= 32) { if (cp < 0x80) b->title[tl++] = cp; else { b->title[tl++] = 0xC0 | (cp >> 6); b->title[tl++] = 0x80 | (cp & 0x3F); } b->title[tl] = 0; } } continue; }
+        if (in_head) continue;
+        if (L.pre) {
+            if (cp == '\n') { flush_word(&L); if (L.line_empty) L.y += fnt(F_MONO)->height + 4; newline(&L, false); continue; }
+            if (cp == '\r') continue;
+            if (cp == '\t') { for (int k = 0; k < 4; k++) put_cp(&L, ' '); continue; }
+            put_cp(&L, cp);
+            continue;
+        }
+        if (cp == ' ' || cp == '\n' || cp == '\t' || cp == '\r' || cp == 0xA0) { flush_word(&L); L.space = true; continue; }
+        put_cp(&L, cp);
+    }
+    flush_word(&L);
+    newline(&L, false);
+    b->doc_h = L.y + 30;
+    b->laid_w = width;
+    /* titre : on retire les espaces superflus */
+    while (b->title[0] == ' ') memmove(b->title, b->title + 1, strlen(b->title));
+}
+
+/* ================================================================ chargement */
+static void set_html(browser_t *b, const char *html, int len) {
+    if (b->html) kfree(b->html);
+    b->html = kmalloc(len + 1);
+    memcpy(b->html, html, len);
+    b->html[len] = 0;
+    b->html_len = len;
+    b->laid_w = 0;
+    b->title[0] = 0;
+    for (int i = 0; i + 7 < len; i++)
+        if (!strnicmp(b->html + i, "<title>", 7)) {
+            int j = i + 7, n = 0;
+            while (j < len && b->html[j] != '<' && n < 100) { char c = b->html[j++]; b->title[n++] = (c == '\n' || c == '\t') ? ' ' : c; }
+            b->title[n] = 0;
+            break;
+        }
+    b->scroll = 0;
+    b->hover_link = -1;
+}
+
+static void error_page(browser_t *b, const char *title, const char *msg, const char *url) {
+    char h[2048];
+    int n = snprintf(h, sizeof h, "<title>%s</title><h1>%s</h1><p>%s</p>", title, title, msg);
+    if (url && starts(url, "https://")) {
+        char enc[600]; url_encode(url, enc, sizeof enc);
+        n += snprintf(h + n, sizeof h - n,
+            "<h2>Que faire ?</h2><ul>"
+            "<li><a href=\"http://%s\">Essayer la version non chiffrée (http)</a> : certains sites la proposent encore.</li>"
+            "<li><a href=\"http://frogfind.com/read.php?a=%s\">Ouvrir une version simplifiée via FrogFind</a> "
+            "(service externe qui récupère la page à votre place).</li>"
+            "<li><a href=\"btos:accueil\">Retour à l'accueil</a></li></ul>", url + 8, enc);
+    } else n += snprintf(h + n, sizeof h - n, "<p><a href=\"btos:accueil\">Retour à l'accueil</a></p>");
+    set_html(b, h, n);
+}
+
+static void navigate(window_t *w, const char *input, bool push);
+
+static void load(window_t *w, const char *url_in) {
+    browser_t *b = w->data;
+    char url[512]; strncpy(url, url_in, sizeof url);
+    strncpy(b->url, url, sizeof b->url);
+    strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
+    if (starts(url, "btos:")) {
+        if (!stricmp(url, HOME)) set_html(b, home_html, strlen(home_html));
+        else error_page(b, "Page inconnue", "Cette page interne de BTOS n'existe pas.", 0);
+        strcpy(b->status, "Page interne");
+        return;
+    }
+    if (starts(url, "https://")) {
+        error_page(b, "Site sécurisé (HTTPS)", "Ce site utilise une connexion chiffrée (TLS). Le navigateur BTOS ne sait pas encore "
+                   "la déchiffrer : c'est la prochaine grande étape de la pile réseau.", url);
+        strcpy(b->status, "HTTPS pas encore pris en charge");
+        return;
+    }
+    if (!net.configured) {
+        error_page(b, "Pas de connexion", "Aucune connexion réseau n'est active. Vérifiez que la machine a une carte réseau "
+                   "compatible (Realtek RTL8139) et un accès DHCP.", 0);
+        strcpy(b->status, "Hors ligne");
+        return;
+    }
+    b->loading = true;
+    for (int hop = 0; hop < 6; hop++) {
+        char host[256], path[400]; int port;
+        if (!url_split(url, host, &port, path)) { error_page(b, "Adresse invalide", url, 0); break; }
+        snprintf(b->status, sizeof b->status, "Connexion à %s...", host);
+        wm_dirty(); wm_pump();
+        uint32_t t0 = ticks;
+        http_resp_t r;
+        bool ok = http_get(host, port, path, &r);
+        if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
+        if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, 0); strcpy(b->status, "Erreur"); break; }
+        if (r.status >= 300 && r.status < 400 && r.location[0]) {
+            char next[512];
+            kfree(r.body);
+            if (!url_resolve(url, r.location, next, sizeof next)) break;
+            if (starts(next, "https://")) {
+                error_page(b, "Site sécurisé (HTTPS)", "Ce site redirige vers une connexion chiffrée (TLS), que le navigateur "
+                           "BTOS ne sait pas encore ouvrir.", next);
+                strncpy(b->url, next, sizeof b->url);
+                strcpy(b->status, "Redirigé vers HTTPS");
+                break;
+            }
+            strncpy(url, next, sizeof url);
+            strncpy(b->url, url, sizeof b->url);
+            continue;
+        }
+        uint32_t ms = (ticks - t0) * 10;
+        if (starts(r.ctype, "text/plain")) {
+            char *h = kmalloc(r.len + 32);
+            int n = snprintf(h, 32, "<pre>");
+            memcpy(h + n, r.body, r.len); n += r.len; memcpy(h + n, "</pre>", 6); n += 6;
+            set_html(b, h, n); kfree(h);
+        } else if (r.ctype[0] && !starts(r.ctype, "text/html") && !starts(r.ctype, "application/xhtml")) {
+            char m[300]; snprintf(m, sizeof m, "Ce fichier (%s, %d Ko) ne peut pas encore être affiché.", r.ctype, r.len / 1024);
+            error_page(b, "Type de fichier non pris en charge", m, 0);
+        } else if (r.status >= 400) {
+            set_html(b, (char *)r.body, r.len);
+        } else set_html(b, (char *)r.body, r.len);
+        kfree(r.body);
+        snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms", r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms);
+        strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
+        break;
+    }
+    b->loading = false;
+}
+
+static void navigate(window_t *w, const char *input, bool push) {
+    browser_t *b = w->data;
+    if (b->loading) return;
+    char url[512];
+    while (*input == ' ') input++;
+    if (!*input) return;
+    bool has_space = false, has_dot = false;
+    for (const char *c = input; *c; c++) { if (*c == ' ') has_space = true; if (*c == '.') has_dot = true; }
+    if (starts(input, "http://") || starts(input, "https://") || starts(input, "btos:")) strncpy(url, input, sizeof url);
+    else if (has_space || !has_dot) {                       /* recherche */
+        char enc[400]; url_encode(input, enc, sizeof enc);
+        snprintf(url, sizeof url, "http://frogfind.com/?q=%s", enc);
+    } else snprintf(url, sizeof url, "http://%s", input);
+    if (push) {
+        if (b->pos < b->nhist - 1) b->nhist = b->pos + 1;
+        if (b->nhist == 32) { memmove(b->hist[0], b->hist[1], 31 * 512); b->nhist--; }
+        strncpy(b->hist[b->nhist], url, 512);
+        b->pos = b->nhist++;
+    }
+    b->addr_focus = false;
+    load(w, url);
+    if (wm_alive(w)) snprintf(w->title, sizeof w->title, "%s - Navigateur", b->title[0] ? b->title : b->url);
+    if (wm_alive(w) && push && b->pos >= 0) strncpy(b->hist[b->pos], b->url, 512);
+    wm_dirty();
+}
+
+/* ================================================================ interface */
+#define TB_H 48
+static rect_t btn_back(void) { return (rect_t){ 8, 8, 32, 32 }; }
+static rect_t btn_fwd(void)  { return (rect_t){ 44, 8, 32, 32 }; }
+static rect_t btn_reload(void) { return (rect_t){ 80, 8, 32, 32 }; }
+static rect_t btn_home(void) { return (rect_t){ 116, 8, 32, 32 }; }
+static rect_t addr_rect(rect_t c) { return (rect_t){ 156, 8, c.w - 164, 32 }; }
+static rect_t page_rect(rect_t c) { return (rect_t){ 0, TB_H + 6, c.w, c.h - TB_H - 6 - 26 }; }
+static bool in_r(rect_t r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
+
+static void chevron(surface_t *s, int cx, int cy, int dir, uint32_t c) {
+    for (int t = 0; t < 2; t++) {
+        draw_line(s, cx + dir * 3 + t, cy - 5, cx - dir * 3 + t, cy, c);
+        draw_line(s, cx - dir * 3 + t, cy, cx + dir * 3 + t, cy + 5, c);
+    }
+}
+
+static void tool_btn(surface_t *s, rect_t c, rect_t r, bool enabled) {
+    fill_circle(s, c.x + r.x + r.w / 2, c.y + r.y + r.h / 2, 15, enabled ? RGBA(255, 255, 255, 170) : RGBA(255, 255, 255, 70));
+}
+
+static void browser_paint(window_t *w, surface_t *s, rect_t c) {
+    browser_t *b = w->data;
+    /* barre d'outils en verre */
+    fill_round(s, c.x, c.y, c.w, TB_H, 12, RGBA(255, 255, 255, 110));
+    uint32_t ic = INK, dim = RGBA(20, 24, 40, 80);
+    rect_t r;
+    r = btn_back(); tool_btn(s, c, r, b->pos > 0); chevron(s, c.x + r.x + 16, c.y + r.y + 16, 1, b->pos > 0 ? ic : dim);
+    r = btn_fwd(); tool_btn(s, c, r, b->pos < b->nhist - 1); chevron(s, c.x + r.x + 15, c.y + r.y + 16, -1, b->pos < b->nhist - 1 ? ic : dim);
+    r = btn_reload(); tool_btn(s, c, r, true);
+    {   int cx = c.x + r.x + 16, cy = c.y + r.y + 16;
+        stroke_round(s, cx - 6, cy - 6, 13, 13, 6, ic); stroke_round(s, cx - 5, cy - 5, 11, 11, 5, ic);
+        fill_rect(s, cx + 2, cy - 8, 6, 5, RGBA(255, 255, 255, 230));
+        fill_rect(s, cx + 3, cy - 7, 4, 2, ic); fill_rect(s, cx + 5, cy - 7, 2, 4, ic); }
+    r = btn_home(); tool_btn(s, c, r, true);
+    {   int cx = c.x + r.x + 16, cy = c.y + r.y + 17;
+        for (int k = 0; k < 6; k++) fill_rect(s, cx - k, cy - 7 + k, 2 * k + 1, 1, ic);
+        fill_rect(s, cx - 5, cy - 1, 11, 7, ic); fill_rect(s, cx - 1, cy + 2, 3, 4, RGBA(255, 255, 255, 230)); }
+    /* barre d'adresse */
+    rect_t a = addr_rect(c); a.x += c.x; a.y += c.y;
+    fill_round(s, a.x, a.y, a.w, a.h, 16, b->addr_focus ? RGBA(255, 255, 255, 245) : RGBA(255, 255, 255, 190));
+    if (b->addr_focus) stroke_round(s, a.x, a.y, a.w, a.h, 16, ACC);
+    bool secure_hint = starts(b->addr, "btos:");
+    fill_circle(s, a.x + 18, a.y + 16, 5, secure_hint ? ACC : RGBA(20, 24, 40, 90));
+    surface_t clip = *s; set_clip(&clip, (rect_t){ a.x + 30, a.y, a.w - 44, a.h });
+    if (b->addr_focus && b->addr_fresh) {
+        int tw = text_width(font_ui, b->addr);
+        fill_rect(&clip, a.x + 32, a.y + 7, tw + 2, 18, RGBA(80, 120, 255, 70));
+    }
+    draw_text(&clip, font_ui, a.x + 33, a.y + (a.h - font_ui->height) / 2, b->addr, INK);
+    if (b->addr_focus) fill_rect(&clip, a.x + 33 + text_width(font_ui, b->addr) + 1, a.y + 8, 2, 16, ACC);
+    if (b->loading) {
+        int k = (ticks / 4) % 3;
+        for (int i = 0; i < 3; i++) fill_circle(s, a.x + a.w - 40 + i * 12, a.y + 16, 3, i == k ? ACC : RGBA(80, 120, 255, 90));
+    }
+
+    /* page */
+    rect_t pr = page_rect(c); pr.x += c.x; pr.y += c.y;
+    fill_round(s, pr.x, pr.y, pr.w, pr.h, 12, RGBA(255, 255, 255, 228));
+    if (b->laid_w != pr.w) layout(b, pr.w);
+    int max_scroll = b->doc_h - pr.h; if (max_scroll < 0) max_scroll = 0;
+    if (b->scroll > max_scroll) b->scroll = max_scroll;
+    if (b->scroll < 0) b->scroll = 0;
+    surface_t pc = *s; set_clip(&pc, (rect_t){ pr.x, pr.y + 2, pr.w, pr.h - 4 });
+    for (int i = 0; i < b->nruns; i++) {
+        run_t *rn = &b->runs[i];
+        int y = pr.y + rn->y - b->scroll;
+        if (y > pr.y + pr.h || y < pr.y - 40) continue;
+        if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, RGBA(20, 24, 40, 50)); continue; }
+        if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
+        const font_t *f = fnt(rn->font);
+        bool hov = rn->link >= 0 && rn->link == b->hover_link;
+        uint32_t col = hov ? RGB(30, 50, 180) : rn->color;
+        draw_text(&pc, f, pr.x + rn->x, y, b->pool + rn->off, col);
+        if (rn->link >= 0) {
+            int ux = pr.x + rn->x;
+            run_t *pv = i ? &b->runs[i - 1] : 0;
+            if (pv && pv->link == rn->link && pv->y == rn->y && pv->font < F_BULLET) ux = pr.x + pv->x + text_width(fnt(pv->font), b->pool + pv->off);
+            fill_rect(&pc, ux, y + f->ascent + 2, pr.x + rn->x + text_width(f, b->pool + rn->off) - ux, 1, hov ? col : RGBA(60, 90, 230, 110));
+        }
+    }
+    /* barre de défilement */
+    if (max_scroll > 0) {
+        int th = pr.h * pr.h / b->doc_h; if (th < 30) th = 30;
+        int ty = pr.y + 4 + (pr.h - 8 - th) * b->scroll / max_scroll;
+        fill_round(s, pr.x + pr.w - 10, ty, 6, th, 3, RGBA(20, 24, 40, 70));
+    }
+    /* barre d'état */
+    const char *st = b->status;
+    char tmp[200];
+    if (b->hover_link >= 0 && b->hover_link < b->nlinks) { char u[512]; if (url_resolve(b->url, b->links[b->hover_link], u, sizeof u)) { snprintf(tmp, sizeof tmp, "%s", u); st = tmp; } }
+    draw_text(s, font_ui, c.x + 10, c.y + c.h - 21, st, RGBA(20, 24, 40, 170));
+
+    /* titre de la fenêtre */
+    char t[64];
+    snprintf(t, sizeof t, "%s - Navigateur", b->title[0] ? b->title : (b->url[0] ? b->url : "Nouvel onglet"));
+    if (strcmp(t, w->title)) strncpy(w->title, t, sizeof w->title);
+}
+
+static int link_at(browser_t *b, rect_t pr, int x, int y) {
+    for (int i = 0; i < b->nruns; i++) {
+        run_t *rn = &b->runs[i];
+        if (rn->link < 0 || rn->font >= F_BULLET) continue;
+        const font_t *f = fnt(rn->font);
+        int ry = pr.y + rn->y - b->scroll;
+        if (x >= pr.x + rn->x && x < pr.x + rn->x + text_width(f, b->pool + rn->off) && y >= ry && y < ry + f->height) return rn->link;
+    }
+    return -1;
+}
+
+static void go_history(window_t *w, int delta) {
+    browser_t *b = w->data;
+    int np = b->pos + delta;
+    if (np < 0 || np >= b->nhist || b->loading) return;
+    b->pos = np;
+    char u[512]; strncpy(u, b->hist[np], sizeof u);
+    navigate(w, u, false);
+}
+
+static void browser_mouse(window_t *w, int ev, int x, int y) {
+    browser_t *b = w->data;
+    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
+    rect_t c = wm_client(w); c.x = c.y = 0;
+    if (in_r(btn_back(), x, y)) { go_history(w, -1); return; }
+    if (in_r(btn_fwd(), x, y)) { go_history(w, 1); return; }
+    if (in_r(btn_reload(), x, y)) { char u[512]; strncpy(u, b->url, sizeof u); navigate(w, u, false); return; }
+    if (in_r(btn_home(), x, y)) { navigate(w, HOME, true); return; }
+    if (in_r(addr_rect(c), x, y)) { b->addr_focus = true; b->addr_fresh = true; return; }
+    b->addr_focus = false;
+    int l = link_at(b, page_rect(c), x, y);
+    if (l >= 0 && l < b->nlinks) {
+        char u[512];
+        if (url_resolve(b->url, b->links[l], u, sizeof u)) navigate(w, u, true);
+    }
+}
+
+static bool browser_hover(window_t *w, int x, int y) {
+    browser_t *b = w->data;
+    rect_t c = wm_client(w); c.x = c.y = 0;
+    int l = link_at(b, page_rect(c), x, y);
+    if (l == b->hover_link) return false;
+    b->hover_link = l;
+    return true;
+}
+
+static void browser_scroll(window_t *w, int dz) {
+    browser_t *b = w->data;
+    b->scroll += dz * 80;
+}
+
+static void browser_key(window_t *w, int k) {
+    browser_t *b = w->data;
+    if (b->addr_focus) {
+        if (k == '\n') { char u[512]; strncpy(u, b->addr, sizeof u); navigate(w, u, true); return; }
+        if (k == 27) { b->addr_focus = false; strncpy(b->addr, b->url, sizeof b->addr); b->addr_len = strlen(b->addr); return; }
+        if (b->addr_fresh && (k == '\b' || (k >= 32 && k < 256))) { b->addr_len = 0; b->addr[0] = 0; }
+        b->addr_fresh = false;
+        if (k == '\b') { while (b->addr_len > 0 && ((uint8_t)b->addr[b->addr_len - 1] & 0xC0) == 0x80) b->addr_len--; if (b->addr_len) b->addr_len--; b->addr[b->addr_len] = 0; return; }
+        if (k >= 32 && k < 256 && b->addr_len < 500) {
+            if (k < 0x80) b->addr[b->addr_len++] = k;
+            else { b->addr[b->addr_len++] = 0xC0 | (k >> 6); b->addr[b->addr_len++] = 0x80 | (k & 0x3F); }
+            b->addr[b->addr_len] = 0;
+        }
+        return;
+    }
+    if (k == KEY_DOWN) b->scroll += 40;
+    else if (k == KEY_UP) b->scroll -= 40;
+    else if (k == ' ') b->scroll += 300;
+    else if (k == KEY_HOME) b->scroll = 0;
+    else if (k == KEY_END) b->scroll = 1 << 30;
+    else if (k == '\b') go_history(w, -1);
+    else if (k > 32 && k < 256) {                       /* taper ailleurs commence une nouvelle adresse */
+        b->addr_focus = true; b->addr_fresh = true;
+        browser_key(w, k);
+    }
+}
+
+window_t *app_browser(const char *url) {
+    window_t *w = wm_open("Navigateur", ICON_BROWSER, 820, 560);
+    browser_t *b = kcalloc(sizeof *b);
+    b->hover_link = -1; b->pos = -1;
+    w->data = b;
+    w->paint = browser_paint; w->mouse = browser_mouse; w->key = browser_key;
+    w->scroll = browser_scroll; w->hover = browser_hover;
+    navigate(w, url ? url : HOME, true);
+    return w;
+}

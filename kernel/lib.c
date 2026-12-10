@@ -1,4 +1,4 @@
-/* PrismeOS — petite bibliothèque C du noyau (écrite de zéro) */
+/* BTOS — petite bibliothèque C du noyau (écrite de zéro) */
 #include "kernel.h"
 
 void *memset(void *d, int c, size_t n) {
@@ -49,6 +49,21 @@ int stricmp(const char *a, const char *b) {
     return lower((uint8_t)*a) - lower((uint8_t)*b);
 }
 
+int strnicmp(const char *a, const char *b, size_t n) {
+    for (; n; n--, a++, b++) {
+        int x = lower((uint8_t)*a), y = lower((uint8_t)*b);
+        if (x != y) return x - y;
+        if (!x) return 0;
+    }
+    return 0;
+}
+
+char *strstr(const char *h, const char *n) {
+    size_t nl = strlen(n);
+    for (; *h; h++) if (!strncmp(h, n, nl)) return (char *)h;
+    return 0;
+}
+
 char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)); return r; }
 
 char *strncpy(char *d, const char *s, size_t n) {
@@ -81,6 +96,12 @@ int vsnprintf(char *buf, size_t n, const char *f, __builtin_va_list ap) {
         if (*f == '-') { left = true; f++; }
         if (*f == '0') { pad = '0'; f++; }
         while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        int prec = -1;
+        if (*f == '.') {
+            f++;
+            if (*f == '*') { prec = __builtin_va_arg(ap, int); f++; }
+            else { prec = 0; while (*f >= '0' && *f <= '9') prec = prec * 10 + (*f++ - '0'); }
+        }
         switch (*f) {
         case 'd': { int v = __builtin_va_arg(ap, int);
                     put_num(&o, v < 0 ? -v : v, 10, width, pad, v < 0, left); break; }
@@ -92,8 +113,9 @@ int vsnprintf(char *buf, size_t n, const char *f, __builtin_va_list ap) {
         case 's': { const char *s = __builtin_va_arg(ap, const char *);
                     if (!s) s = "(null)";
                     int len = strlen(s);
+                    if (prec >= 0 && prec < len) len = prec;
                     if (!left) while (width-- > len) put(&o, ' ');
-                    while (*s) put(&o, *s++);
+                    for (int i = 0; i < len; i++) put(&o, s[i]);
                     if (left) while (width-- > len) put(&o, ' ');
                     break; }
         case '%': put(&o, '%'); break;

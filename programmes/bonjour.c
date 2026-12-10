@@ -17,7 +17,7 @@ void __stdcall start(void) {
     SetConsoleTextAttribute(out, 14);
     say(out, "Bonjour ! Je suis un vrai programme Windows (.exe).\n");
     SetConsoleTextAttribute(out, 7);
-    say(out, "Je tourne pourtant sur PrismeOS, sans Windows.\n\n");
+    say(out, "Je tourne pourtant sur BTOS, sans Windows.\n\n");
     say(out, "Comment t'appelles-tu ? ");
     ReadConsoleA(in, name, sizeof name - 1, &n, 0);
     while (n && (name[n - 1] == '\n' || name[n - 1] == '\r')) n--;

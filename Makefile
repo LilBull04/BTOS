@@ -1,5 +1,5 @@
-# PrismeOS — construction
-#   make        construit build/prismeos.iso
+# BTOS — construction
+#   make        construit build/btos.iso
 #   make run    lance l'ISO dans QEMU
 #   make fonts  régénère les polices (nécessite Python + Pillow et les polices Inter / DejaVu)
 
@@ -15,7 +15,7 @@ SRC  := $(wildcard kernel/*.c)
 OBJ  := $(SRC:kernel/%.c=build/%.o) build/boot.o
 EXES := build/rootfs/Programmes/bonjour.exe build/rootfs/Programmes/fenetre.exe
 
-all: build/prismeos.iso
+all: build/btos.iso
 
 build/%.o: kernel/%.c kernel/*.h | build
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -38,19 +38,20 @@ build/initrd.tar: $(EXES) $(shell find rootfs -type f)
 	cp -r rootfs/. build/rootfs/
 	cd build/rootfs && tar --format=ustar -cf ../initrd.tar *
 
-build/prismeos.iso: build/kernel.elf build/initrd.tar boot/grub.cfg
+build/btos.iso: build/kernel.elf build/initrd.tar boot/grub.cfg
 	mkdir -p build/iso/boot/grub
 	cp build/kernel.elf build/initrd.tar build/iso/boot/
 	cp boot/grub.cfg build/iso/boot/grub/
 	grub-mkrescue -o $@ build/iso 2>/dev/null
 
-run: build/prismeos.iso
-	qemu-system-i386 -cdrom $< -m 256M -serial stdio -k fr
+run: build/btos.iso
+	qemu-system-i386 -cdrom $< -m 256M -serial stdio -k fr -nic user,model=rtl8139
 
 fonts:
 	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Medium.otf 14 ui14 > kernel/font_ui.h
 	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-SemiBold.otf 15 bold15 > kernel/font_bold.h
 	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Bold.otf 28 big28 > kernel/font_big.h
+	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Bold.otf 20 h2f20 > kernel/font_h2.h
 	python3 tools/genfont.py /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf 14 mono14 > kernel/font_mono.h
 
 build:

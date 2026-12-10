@@ -1,4 +1,4 @@
-/* PrismeOS — moteur graphique 2D (couleurs ARGB 32 bits) */
+/* BTOS — moteur graphique 2D (couleurs ARGB 32 bits) */
 #pragma once
 #include "kernel.h"
 #include "font.h"
@@ -10,10 +10,12 @@ typedef struct { int w, h; uint32_t *px; rect_t clip; } surface_t;
 #define RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((r) << 16) | ((g) << 8) | (b))
 
 extern surface_t screen;          /* tampon de composition (hors écran) */
-extern const font_t *font_ui, *font_bold, *font_mono, *font_big;
+extern const font_t *font_ui, *font_bold, *font_mono, *font_big, *font_h2;
 
 void gfx_init(multiboot_info_t *mb);
 void gfx_present(void);           /* copie le tampon vers l'écran réel */
+void gfx_present_rect(int x, int y, int w, int h);
+void gfx_fb_plot(int x, int y, uint32_t c);
 
 surface_t *surface_new(int w, int h);
 void surface_free(surface_t *s);

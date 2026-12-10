@@ -1,4 +1,4 @@
-/* PrismeOS — allocateur mémoire du noyau (liste chaînée, first-fit, fusion des blocs libres) */
+/* BTOS — allocateur mémoire du noyau (liste chaînée, first-fit, fusion des blocs libres) */
 #include "kernel.h"
 
 typedef struct block {

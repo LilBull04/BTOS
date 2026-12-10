@@ -1,4 +1,4 @@
-/* PrismeOS — initialisation du processeur : GDT, IDT, contrôleur d'interruptions (PIC) */
+/* BTOS — initialisation du processeur : GDT, IDT, contrôleur d'interruptions (PIC) */
 #include "kernel.h"
 
 typedef struct { uint16_t limit_lo, base_lo; uint8_t base_mid, access, gran, base_hi; } __attribute__((packed)) gdt_entry_t;

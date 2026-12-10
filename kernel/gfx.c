@@ -1,12 +1,13 @@
-/* PrismeOS — moteur graphique 2D écrit de zéro : formes anti-aliasées, flou, texte */
+/* BTOS — moteur graphique 2D écrit de zéro : formes anti-aliasées, flou, texte */
 #include "gfx.h"
 #include "font_ui.h"
 #include "font_bold.h"
 #include "font_mono.h"
 #include "font_big.h"
+#include "font_h2.h"
 
 surface_t screen;
-const font_t *font_ui = &ui14, *font_bold = &bold15, *font_mono = &mono14, *font_big = &big28;
+const font_t *font_ui = &ui14, *font_bold = &bold15, *font_mono = &mono14, *font_big = &big28, *font_h2 = &h2f20;
 
 static uint8_t *fb;
 static uint32_t fb_pitch, fb_bpp;
@@ -34,6 +35,27 @@ void gfx_present(void) {
             for (int x = 0; x < screen.w; x++) { d[0] = s[x]; d[1] = s[x] >> 8; d[2] = s[x] >> 16; d += 3; }
         }
     }
+}
+
+/* recopie une zone du tampon vers l'écran (sert à effacer l'ancien curseur sans tout redessiner) */
+void gfx_present_rect(int x, int y, int w, int h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > screen.w) w = screen.w - x;
+    if (y + h > screen.h) h = screen.h - y;
+    if (w <= 0 || h <= 0) return;
+    for (int j = y; j < y + h; j++) {
+        uint32_t *s = screen.px + j * screen.w + x;
+        if (fb_bpp == 32) memcpy(fb + j * fb_pitch + x * 4, s, w * 4);
+        else { uint8_t *d = fb + j * fb_pitch + x * 3; for (int i = 0; i < w; i++) { d[0] = s[i]; d[1] = s[i] >> 8; d[2] = s[i] >> 16; d += 3; } }
+    }
+}
+
+/* écrit un pixel directement à l'écran (curseur dessiné par-dessus l'image composée) */
+void gfx_fb_plot(int x, int y, uint32_t c) {
+    if (x < 0 || y < 0 || x >= screen.w || y >= screen.h) return;
+    if (fb_bpp == 32) *(uint32_t *)(fb + y * fb_pitch + x * 4) = c;
+    else { uint8_t *d = fb + y * fb_pitch + x * 3; d[0] = c; d[1] = c >> 8; d[2] = c >> 16; }
 }
 
 surface_t *surface_new(int w, int h) {

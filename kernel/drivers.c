@@ -1,4 +1,4 @@
-/* PrismeOS — pilotes de base : minuterie, clavier (AZERTY/QWERTY), souris PS/2, horloge CMOS */
+/* BTOS — pilotes de base : minuterie, clavier (AZERTY/QWERTY), souris PS/2, horloge CMOS */
 #include "kernel.h"
 
 /* ======================= minuterie (PIT) ======================= */
@@ -139,8 +139,8 @@ int kbd_get(void) {
 /* ======================= souris PS/2 ======================= */
 static mouse_evt_t mbuf[64];
 static volatile int mhead, mtail;
-static uint8_t mpkt[3];
-static int mcycle;
+static uint8_t mpkt[4];
+static int mcycle, mpkt_len = 3;          /* 4 octets si la souris a une molette */
 
 static void ps2_wait_w(void) { for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) {} }
 static void ps2_wait_r(void) { for (int i = 0; i < 100000 && !(inb(0x64) & 1); i++) {} }
@@ -149,19 +149,21 @@ static void mouse_cmd(uint8_t c) {
     ps2_wait_w(); outb(0x60, c);
     ps2_wait_r(); inb(0x60);              /* ACK */
 }
+static void mouse_cmd2(uint8_t c, uint8_t arg) { mouse_cmd(c); mouse_cmd(arg); }
 
 static void mouse_irq(regs_t *r) {
     (void)r;
     uint8_t b = inb(0x60);
     if (mcycle == 0 && !(b & 0x08)) return;   /* resynchronisation */
     mpkt[mcycle++] = b;
-    if (mcycle < 3) return;
+    if (mcycle < mpkt_len) return;
     mcycle = 0;
     if (mpkt[0] & 0xC0) return;               /* débordement */
     mouse_evt_t e;
     e.dx = (int)mpkt[1] - ((mpkt[0] & 0x10) ? 256 : 0);
     e.dy = -((int)mpkt[2] - ((mpkt[0] & 0x20) ? 256 : 0));
     e.buttons = mpkt[0] & 7;
+    e.dz = mpkt_len == 4 ? (int8_t)(mpkt[3] << 4) >> 4 : 0;
     int n = (mhead + 1) % 64;
     if (n != mtail) { mbuf[mhead] = e; mhead = n; }
 }
@@ -173,6 +175,13 @@ void mouse_init(void) {
     ps2_wait_w(); outb(0x64, 0x60);
     ps2_wait_w(); outb(0x60, st);
     mouse_cmd(0xF6);
+    /* séquence « IntelliMouse » : active la molette si elle existe */
+    mouse_cmd2(0xF3, 200); mouse_cmd2(0xF3, 100); mouse_cmd2(0xF3, 80);
+    mouse_cmd(0xF2);
+    ps2_wait_r(); uint8_t id = inb(0x60);
+    if (id == 3) mpkt_len = 4;
+    kprintf("Souris : identifiant %u (%s)\n", id, id == 3 ? "molette" : "standard");
+    mouse_cmd2(0xF3, 100);                /* 100 mesures/s : curseur fluide */
     mouse_cmd(0xF4);
     irq_install(12, mouse_irq);
 }

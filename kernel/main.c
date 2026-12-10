@@ -1,12 +1,13 @@
-/* PrismeOS — fonction principale du noyau */
+/* BTOS — fonction principale du noyau */
 #include "wm.h"
 #include "vfs.h"
+#include "net.h"
 
 extern uint8_t kernel_end[];
 
 void kmain(uint32_t magic, multiboot_info_t *mb) {
     serial_init();
-    kprintf("\nPrismeOS demarre...\n");
+    kprintf("\nBTOS demarre...\n");
     if (magic != 0x2BADB002) panic("pas demarre par un chargeur Multiboot");
 
     cpu_init();
@@ -33,7 +34,9 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     mouse_init();
     __asm__ volatile("sti");
 
+    net_init();
     wm_init();
-    wm_notify("Bienvenue dans PrismeOS !");
+    net_idle = wm_pump;
+    wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");
     wm_run();
 }

@@ -1,9 +1,10 @@
-/* PrismeOS — applications intégrées : Terminal, Fichiers, Bloc-notes, À propos */
+/* BTOS — applications intégrées : Terminal, Fichiers, Bloc-notes, À propos */
 #include "wm.h"
 #include "vfs.h"
 #include "pe.h"
+#include "net.h"
 
-#define VERSION "0.1 « Aube »"
+#define VERSION "0.2 « Brise »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -150,7 +151,7 @@ static void term_prompt(window_t *w) {
     term_t *t = w->data;
     t->cur = 11;
     char p[160];
-    snprintf(p, sizeof p, "prisme:%s> ", t->cwd);
+    snprintf(p, sizeof p, "btos:%s> ", t->cwd);
     term_write(w, p, strlen(p));
     t->cur = 7;
 }
@@ -182,7 +183,10 @@ static void cmd_help(window_t *w) {
         "  echo <texte>      affiche un texte\n"
         "  heure             affiche la date et l'heure\n"
         "  mem               mémoire utilisée\n"
-        "  ver               version de PrismeOS\n"
+        "  reseau            état de la connexion (alias : ipconfig)\n"
+        "  ping <adresse>    mesure la latence (utile pour les jeux en ligne)\n"
+        "  web [adresse]     ouvre le navigateur\n"
+        "  ver               version de BTOS\n"
         "  clavier azerty|qwerty   change la disposition du clavier\n"
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
@@ -202,7 +206,7 @@ static void term_exec(window_t *w, char *line) {
 
     if (!stricmp(line, "aide") || !stricmp(line, "help") || !strcmp(line, "?")) cmd_help(w);
     else if (!stricmp(line, "effacer") || !stricmp(line, "cls") || !stricmp(line, "clear")) { t->n = 0; term_newline(t); }
-    else if (!stricmp(line, "ver")) tprintf(w, "PrismeOS version %s — noyau 32 bits écrit de zéro.\n", VERSION);
+    else if (!stricmp(line, "ver")) tprintf(w, "BTOS version %s — noyau 32 bits écrit de zéro.\n", VERSION);
     else if (!stricmp(line, "echo")) tprintf(w, "%s\n", arg);
     else if (!stricmp(line, "mem")) tprintf(w, "Mémoire : %u Ko utilisés sur %u Ko\n", heap_used() / 1024, heap_total() / 1024);
     else if (!stricmp(line, "heure") || !stricmp(line, "date")) {
@@ -252,6 +256,42 @@ static void term_exec(window_t *w, char *line) {
         if (!vfs_find(path) && strcmp(path, "/")) tprintf(w, "Introuvable : %s\n", arg);
         else open_path(path, 0);
     }
+    else if (!stricmp(line, "reseau") || !stricmp(line, "ipconfig")) {
+        if (!net.up) tprintf(w, "Aucune carte réseau compatible détectée (pilote : Realtek RTL8139).\n");
+        else {
+            char a1[16], a2[16], a3[16], a4[16];
+            ip_str(net.ip, a1); ip_str(net.mask, a2); ip_str(net.gateway, a3); ip_str(net.dns, a4);
+            tprintf(w, "Carte      : %s\nMAC        : %02x:%02x:%02x:%02x:%02x:%02x\n", net.card,
+                    net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5]);
+            if (net.configured) tprintf(w, "Adresse IP : %s\nMasque     : %s\nPasserelle : %s\nDNS        : %s\n", a1, a2, a3, a4);
+            else tprintf(w, "Pas d'adresse (DHCP sans réponse). Tapez « reseau dhcp » pour réessayer.\n");
+            if (!stricmp(arg, "dhcp")) tprintf(w, net_dhcp() ? "DHCP : adresse obtenue.\n" : "DHCP : échec.\n");
+        }
+    }
+    else if (!stricmp(line, "ping")) {
+        char host[128]; int count = 4;
+        strncpy(host, *arg ? arg : "", sizeof host);
+        for (char *c = host; *c; c++) if (*c == ' ') { *c = 0; int v = 0; for (char *d = c + 1; *d >= '0' && *d <= '9'; d++) v = v * 10 + *d - '0'; if (v) count = v > 50 ? 50 : v; break; }
+        uint32_t ip;
+        if (!host[0]) { tprintf(w, "Usage : ping <adresse> [nombre]\n"); }
+        else if (!net.configured) tprintf(w, "Pas de connexion réseau.\n");
+        else if (!dns_resolve(host, &ip)) tprintf(w, "Adresse introuvable : %s\n", host);
+        else {
+            char a1[16]; ip_str(ip, a1);
+            tprintf(w, "Ping de %s [%s] :\n", host, a1);
+            int ok = 0, sum = 0, mn = 1 << 30, mx = 0;
+            for (int i = 0; i < count && wm_alive(w); i++) {
+                int ms = net_ping(ip, 2000);
+                if (!wm_alive(w)) return;
+                if (ms < 0) tprintf(w, "  Délai d'attente dépassé.\n");
+                else { ok++; sum += ms; if (ms < mn) mn = ms; if (ms > mx) mx = ms; tprintf(w, "  Réponse de %s : temps=%d ms\n", a1, ms); }
+                uint32_t end = ticks + 50; while ((int32_t)(end - ticks) > 0 && wm_alive(w)) wm_pump();
+            }
+            if (ok) tprintf(w, "Reçus %d/%d, latence min %d ms, moy %d ms, max %d ms\n", ok, count, mn, sum / ok, mx);
+            else tprintf(w, "Aucune réponse (%d paquets perdus).\n", count);
+        }
+    }
+    else if (!stricmp(line, "web")) app_browser(*arg ? arg : 0);
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();
     else {
@@ -315,7 +355,7 @@ window_t *app_terminal(void) {
     t->cur = 7;
     w->data = t; w->paint = term_paint; w->key = term_key;
     term_newline(t);
-    t->cur = 14; tprintf(w, "PrismeOS %s\n", VERSION);
+    t->cur = 14; tprintf(w, "BTOS %s\n", VERSION);
     t->cur = 8; tprintf(w, "Tapez « aide » pour la liste des commandes.\n\n");
     t->cur = 7;
     term_prompt(w);
@@ -548,7 +588,7 @@ static void about_paint(window_t *w, surface_t *s, rect_t c) {
     (void)w;
     fill_round(s, c.x, c.y, c.w, c.h, 10, RGBA(255, 255, 255, 150));
     draw_icon(s, ICON_PRISM, c.x + (c.w - 96) / 2, c.y + 18, 96);
-    draw_text_center(s, font_big, (rect_t){ c.x, c.y + 120, c.w, 36 }, "PrismeOS", TEXT);
+    draw_text_center(s, font_big, (rect_t){ c.x, c.y + 120, c.w, 36 }, "BTOS", TEXT);
     draw_text_center(s, font_ui, (rect_t){ c.x, c.y + 156, c.w, 20 }, "Version " VERSION, RGBA(20, 24, 40, 170));
     draw_text_center(s, font_ui, (rect_t){ c.x, c.y + 186, c.w, 20 }, "Un système d'exploitation écrit de zéro,", TEXT);
     draw_text_center(s, font_ui, (rect_t){ c.x, c.y + 206, c.w, 20 }, "ni Linux, ni Windows.", TEXT);
@@ -563,7 +603,7 @@ static void about_paint(window_t *w, surface_t *s, rect_t c) {
 }
 
 window_t *app_about(void) {
-    window_t *w = wm_open("À propos de PrismeOS", ICON_ABOUT, 440, 390);
+    window_t *w = wm_open("À propos de BTOS", ICON_ABOUT, 440, 390);
     w->paint = about_paint;
     w->resizable = false;
     return w;

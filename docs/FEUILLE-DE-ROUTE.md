@@ -1,4 +1,4 @@
-# Feuille de route PrismeOS
+# Feuille de route BTOS
 
 Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 
@@ -8,7 +8,24 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 - [x] Terminal, Fichiers, Bloc-notes, À propos
 - [x] Chargeur .exe (PE32) + 21 fonctions Win32 (console, mémoire, temps, MessageBoxA)
 
-## v0.2 — fondations
+## v0.2 « Brise » — fait
+- [x] Nom : BTOS
+- [x] Pilote réseau RTL8139 + pile TCP/IP + DHCP + DNS + HTTP
+- [x] Navigateur web (HTML, liens, historique, molette), commandes `reseau` et `ping`
+- [x] Curseur fluide, molette de souris
+
+## Priorité : web moderne et jeux en ligne
+| Tâche | Qui | Notes |
+|---|---|---|
+| TLS 1.3 (HTTPS) : SHA-256, AES-GCM ou ChaCha20, X25519, vérification des certificats | | indispensable pour YouTube, Google, etc. |
+| Images dans le navigateur (PNG, JPEG, GIF) | | |
+| CSS de base (couleurs, marges, tailles) | | |
+| Moteur JavaScript | | énorme chantier, nécessaire pour la plupart des sites |
+| Vidéo (H.264/VP9) + son | | pour YouTube |
+| Pilote réseau Intel e1000 (VirtualBox, beaucoup de PC) | | |
+| Accélération graphique / OpenGL ou DirectX via notre couche Win32 | | prérequis pour les jeux |
+
+## v0.3 — fondations
 | Tâche | Qui | Notes |
 |---|---|---|
 | Pagination (mémoire virtuelle) | | prérequis pour isoler les programmes |

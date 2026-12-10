@@ -1,4 +1,4 @@
-/* PrismeOS — gestionnaire de fenêtres « Verre » */
+/* BTOS — gestionnaire de fenêtres « Verre » */
 #pragma once
 #include "gfx.h"
 
@@ -6,7 +6,7 @@
 #define WIN_RADIUS 14
 
 enum { EV_DOWN, EV_UP, EV_MOVE, EV_DBLCLICK };
-enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM };
+enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER };
 
 typedef struct window window_t;
 struct window {
@@ -21,6 +21,8 @@ struct window {
     void (*key)(window_t *, int key);
     void (*mouse)(window_t *, int ev, int x, int y);   /* coordonnées relatives à la zone client */
     void (*on_close)(window_t *);
+    void (*scroll)(window_t *, int dz);                /* molette */
+    bool (*hover)(window_t *, int x, int y);           /* survol ; vrai s'il faut redessiner */
     window_t *next;                 /* ordre d'empilement : du fond vers le premier plan */
 };
 
@@ -47,6 +49,7 @@ window_t *app_terminal(void);
 window_t *app_files(const char *dir);
 window_t *app_notes(const char *path);
 window_t *app_about(void);
+window_t *app_browser(const char *url);
 void open_path(const char *path, window_t *console);
 void term_write(window_t *t, const char *s, int len);
 int  term_read_line(window_t *t, char *buf, int max);   /* bloquant ; -1 si la fenêtre est fermée */

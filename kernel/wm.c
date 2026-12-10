@@ -1,8 +1,9 @@
-/* PrismeOS — gestionnaire de fenêtres « Verre » : fond d'écran, fenêtres translucides,
+/* BTOS — gestionnaire de fenêtres « Verre » : fond d'écran, fenêtres translucides,
  * dock, menu Démarrer, icônes du bureau, curseur. Tout est redessiné à chaque image
  * dans un tampon hors écran puis copié vers l'écran. */
 #include "wm.h"
 #include "vfs.h"
+#include "net.h"
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
@@ -152,6 +153,18 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
             for (int i = 0; i < 4; i++)
                 fill_rect(s, x + u * 28 / 100, y + u * (30 + i * 14) / 100, u * (i == 3 ? 26 : 44) / 100, lw, RGBA(80, 100, 160, 170));
         break;
+    case ICON_BROWSER: {
+        icon_base(s, x, y, sz, RGB(90, 200, 255), RGB(70, 90, 240));
+        int cx = x + u / 2, cy = y + u / 2, r = u * 30 / 100;
+        uint32_t c = RGBA(255, 255, 255, 235);
+        for (int k = 0; k < lw + 1; k++) stroke_round(s, cx - r + k, cy - r + k, 2 * (r - k), 2 * (r - k), r - k, c);
+        for (int k = 0; k < lw; k++) stroke_round(s, cx - r * 45 / 100 + k, cy - r + k, 2 * (r * 45 / 100 - k), 2 * (r - k), r * 45 / 100 - k, c);
+        fill_rect(s, cx - r, cy - lw / 2, 2 * r, lw, c);
+        fill_rect(s, cx - lw / 2, cy - r, lw, 2 * r, c);
+        fill_rect(s, cx - r * 85 / 100, cy - r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
+        fill_rect(s, cx - r * 85 / 100, cy + r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
+        break;
+    }
     case ICON_PRISM: {
         /* logo : prisme triangulaire qui décompose la lumière */
         int cx = x + u / 2, top = y + u * 14 / 100, base = y + u * 82 / 100;
@@ -292,6 +305,7 @@ typedef struct { const char *label; int icon; const char *target; } launcher_t;
 static const launcher_t desk_items[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
+    { "Navigateur", ICON_BROWSER, "app:browser" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
     { "Fenetre.exe", ICON_EXE, "/Programmes/fenetre.exe" },
@@ -300,30 +314,33 @@ static const launcher_t desk_items[] = {
 #define NDESK (int)(sizeof desk_items / sizeof *desk_items)
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
+    { "Navigateur", ICON_BROWSER, "app:browser" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
-#define NPIN 4
+#define NPIN 5
 static const launcher_t menu_items[] = {
+    { "Navigateur web", ICON_BROWSER, "app:browser" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Bonjour.exe (console)", ICON_EXE, "/Programmes/bonjour.exe" },
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
-    { "À propos de PrismeOS", ICON_ABOUT, "app:about" },
+    { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 6
+#define NMENU 7
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
     else if (!strcmp(t, "app:files")) app_files("/");
     else if (!strcmp(t, "app:notes")) app_notes(0);
     else if (!strcmp(t, "app:about")) app_about();
+    else if (!strcmp(t, "app:browser")) app_browser(0);
     else open_path(t, 0);
 }
 
-static rect_t desk_rect(int i) { return (rect_t){ 18, 18 + i * 96, 88, 90 }; }
+static rect_t desk_rect(int i) { return (rect_t){ 18, 14 + i * 92, 88, 88 }; }
 
 /* éléments du dock : 0 = Démarrer, 1..NPIN = épinglés, puis fenêtres non épinglées */
 #define DOCK_ITEM 46
@@ -355,7 +372,7 @@ static rect_t dock_item(int i) {
 
 static rect_t menu_rect(void) {
     rect_t d = dock_rect();
-    return (rect_t){ d.x, d.y - 12 - 430, 320, 430 };
+    return (rect_t){ d.x, d.y - 12 - 476, 320, 476 };
 }
 static rect_t menu_item(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12, m.y + 88 + i * 46, m.w - 24, 42 }; }
 static rect_t menu_power(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12 + i * 150, m.y + m.h - 54, 144, 40 }; }
@@ -433,13 +450,14 @@ static void paint_dock(void) {
     glass_panel(c, 22, 70);
     draw_text_center(&screen, font_bold, (rect_t){ c.x, c.y + 8, c.w, 22 }, hm, RGB(20, 24, 40));
     draw_text_center(&screen, font_ui, (rect_t){ c.x, c.y + 32, c.w, 20 }, date, RGBA(20, 24, 40, 190));
+    fill_circle(&screen, c.x + 16, c.y + 19, 4, net.configured ? RGB(60, 200, 120) : RGBA(20, 24, 40, 90));
 }
 
 static void paint_menu(void) {
     rect_t m = menu_rect();
     glass_panel(m, 20, 150);
     draw_icon(&screen, ICON_PRISM, m.x + 18, m.y + 16, 48);
-    draw_text(&screen, font_big, m.x + 76, m.y + 14, "PrismeOS", RGB(20, 24, 40));
+    draw_text(&screen, font_big, m.x + 76, m.y + 14, "BTOS", RGB(20, 24, 40));
     draw_text(&screen, font_ui, m.x + 78, m.y + 50, "Bonjour ! Que voulez-vous faire ?", RGBA(20, 24, 40, 170));
     fill_rect(&screen, m.x + 16, m.y + 78, m.w - 32, 1, RGBA(20, 24, 40, 40));
     for (int i = 0; i < NMENU; i++) {
@@ -462,15 +480,22 @@ static const char *cursor_shape[] = {
     "1222222221", "12222222221", "122222211111", "1222122221", "122112221", "12101222", "1100 1221",
     "100  1221", "     1221", "      11",
 };
+/* Le curseur n'est jamais dessiné dans le tampon : il est posé directement à l'écran.
+ * Un simple mouvement de souris ne coûte donc que la recopie de 2 petites zones,
+ * au lieu de recomposer tout le bureau (gain de fluidité important). */
+static int cur_x = -100, cur_y = -100;
 static void paint_cursor(void) {
     for (int j = 0; j < 19; j++)
         for (int i = 0; cursor_shape[j][i]; i++) {
             char c = cursor_shape[j][i];
-            int x = mx + i, y = my + j;
-            if (x >= screen.w || y >= screen.h) continue;
-            if (c == '1') screen.px[y * screen.w + x] = RGB(25, 28, 40);
-            if (c == '2') screen.px[y * screen.w + x] = RGB(255, 255, 255);
+            if (c == '1') gfx_fb_plot(mx + i, my + j, RGB(25, 28, 40));
+            if (c == '2') gfx_fb_plot(mx + i, my + j, RGB(255, 255, 255));
         }
+    cur_x = mx; cur_y = my;
+}
+static void move_cursor(void) {
+    gfx_present_rect(cur_x, cur_y, 14, 20);
+    paint_cursor();
 }
 
 static void paint_notif(void) {
@@ -493,8 +518,8 @@ static void redraw(void) {
     paint_dock();
     if (menu_open) paint_menu();
     paint_notif();
-    paint_cursor();
     gfx_present();
+    paint_cursor();
     dirty = false;
 }
 
@@ -564,26 +589,29 @@ static void on_down(int x, int y, bool dbl) {
         if (in(desk_rect(i), x, y)) { sel_desk = i; if (dbl) launch(desk_items[i].target); }
 }
 
-static void on_move(int x, int y) {
+static bool on_move(int x, int y) {
     if (drag_win) {
         if (drag_win->maximized) { drag_win->maximized = false; drag_win->w = drag_win->sw; drag_win->h = drag_win->sh; drag_dx = drag_win->w / 2; }
         drag_win->x = x - drag_dx;
         drag_win->y = y - drag_dy;
         if (drag_win->y < 0) drag_win->y = 0;
         if (drag_win->y > screen.h - 90) drag_win->y = screen.h - 90;
-        return;
+        return true;
     }
     if (resize_win) {
         int nw = x - resize_win->x + 4, nh = y - resize_win->y + 4;
         resize_win->w = nw < 260 ? 260 : nw;
         resize_win->h = nh < 160 ? 160 : nh;
-        return;
+        return true;
     }
+    bool changed = false;
     if (capture_win && (mbtn & 1) && capture_win->mouse) {
         rect_t c = wm_client(capture_win);
         capture_win->mouse(capture_win, EV_MOVE, x - c.x, y - c.y);
+        changed = true;
     }
     /* survol */
+    window_t *ow = hover_win; int ob = hover_btn_win_id, od = hover_dock, om = hover_menu, ok = hover_desk;
     hover_win = window_at(x, y);
     hover_btn_win_id = hover_win ? hit_title_btn(hover_win, x, y) : -1;
     hover_dock = -1;
@@ -595,6 +623,9 @@ static void on_move(int x, int y) {
     }
     hover_desk = -1;
     if (!hover_win) for (int i = 0; i < NDESK; i++) if (in(desk_rect(i), x, y)) hover_desk = i;
+    if (hover_win && hover_win->hover) { rect_t c = wm_client(hover_win); if (hover_win->hover(hover_win, x - c.x, y - c.y)) changed = true; }
+    return changed || (ow != hover_win && (ob >= 0 || hover_btn_win_id >= 0)) || ob != hover_btn_win_id
+        || od != hover_dock || om != hover_menu || ok != hover_desk;
 }
 
 static void on_up(int x, int y) {
@@ -609,6 +640,7 @@ static void on_up(int x, int y) {
 void wm_pump(void) {
     mouse_evt_t e;
     bool moved = false;
+    net_poll();
     while (mouse_get(&e)) {
         mx += e.dx; my += e.dy;
         if (mx < 0) mx = 0;
@@ -624,9 +656,13 @@ void wm_pump(void) {
             on_down(mx, my, dbl);
         }
         if (released & 1) on_up(mx, my);
-        dirty = true;
+        if (pressed || released) dirty = true;
+        if (e.dz) {
+            window_t *w = window_at(mx, my);
+            if (w && w->scroll) { w->scroll(w, e.dz); dirty = true; }
+        }
     }
-    if (moved) on_move(mx, my);
+    if (moved && on_move(mx, my)) dirty = true;
 
     int k;
     while ((k = kbd_get()) >= 0) {
@@ -636,11 +672,16 @@ void wm_pump(void) {
         dirty = true;
     }
 
-    rtc_time_t t; rtc_read(&t);
-    if (t.min != last_minute) { last_minute = t.min; dirty = true; }
+    static uint32_t last_rtc;
+    if (ticks - last_rtc >= 100) {
+        last_rtc = ticks;
+        rtc_time_t t; rtc_read(&t);
+        if (t.min != last_minute) { last_minute = t.min; dirty = true; }
+    }
     if (notif[0] && (int32_t)(ticks - notif_until) > 0) dirty = true;
 
     if (dirty) redraw();
+    else if (moved) move_cursor();
     __asm__ volatile("sti; hlt");
 }
 
