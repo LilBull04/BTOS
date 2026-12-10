@@ -24,11 +24,13 @@ bool dns_resolve(const char *host, uint32_t *ip);
 bool tcp_connect(uint32_t ip, uint16_t port);
 bool tcp_send(const void *data, int len);
 int  tcp_recv_all(uint8_t **out, int max, int timeout_ms);   /* lit jusqu'à la fermeture ; renvoie la taille */
+int  tcp_read(uint8_t *dst, int max, int timeout_ms);
+bool tcp_read_exact(uint8_t *dst, int n, int timeout_ms);
 void tcp_close(void);
 
 /* HTTP */
 typedef struct { int status; char location[512]; char ctype[64]; uint8_t *body; int len; char error[128]; } http_resp_t;
-bool http_get(const char *host, uint16_t port, const char *path, http_resp_t *r);
+bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 
 /* attente « active » qui garde l'interface réactive pendant les opérations réseau */
 extern void (*net_idle)(void);

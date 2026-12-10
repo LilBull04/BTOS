@@ -12,7 +12,7 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   texte sombre sur verre clair, accent bleu `RGB(80,120,255)`. Rester cohérent avec `wm.c`.
 - Langue : interface, messages et commentaires **en français**.
 
-## Architecture (v0.2)
+## Architecture (v0.3)
 - x86 32 bits, mode protégé, pas encore de pagination ni de multitâche (tout en anneau 0).
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
@@ -23,6 +23,8 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
 - Réseau : net.c (RTL8139 interrogée en boucle, pas d'IRQ). Les attentes réseau appellent `net_idle` (= `wm_pump`)
   pour que l'interface reste fluide. TCP client : une seule connexion à la fois.
+- HTTPS : crypto.c (primitives testées contre les vecteurs de référence) + tls.c (TLS 1.3 client). `http_get(..., https, ...)`.
+  Les certificats ne sont PAS encore vérifiés : ne jamais présenter la connexion comme « sûre » dans l'interface.
 - Navigateur : browser.c, analyse HTML tolérante → liste de « runs » (morceaux de texte positionnés), recalculée si la largeur change.
 - Curseur : dessiné directement dans le framebuffer (`gfx_fb_plot`), jamais dans `screen`. Un mouvement de souris
   sans changement visuel ne déclenche pas de recomposition : les fenêtres peuvent fournir `hover()` pour le signaler.

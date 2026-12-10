@@ -4,7 +4,7 @@
 #include "pe.h"
 #include "net.h"
 
-#define VERSION "0.2 « Brise »"
+#define VERSION "0.3 « Cristal »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
