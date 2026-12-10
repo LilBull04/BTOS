@@ -572,9 +572,19 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
 
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
+    /* Une seule connexion et un seul état TLS pour les pages. L'interface reste
+     * active pendant les attentes : une seconde requête écraserait la première. */
+    static bool occupe;
+    if (occupe) {
+        memset(r, 0, sizeof *r);
+        strcpy(r->error, "Une autre page est en cours de chargement : réessayez dans un instant.");
+        return false;
+    }
+    occupe = true;
     int prev = tcp_use(0);                       /* le navigateur utilise toujours la connexion 0 */
     bool ok = http_get_slot(host, port, path, https, r);
     tcp_use(prev);
+    occupe = false;
     return ok;
 }
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
