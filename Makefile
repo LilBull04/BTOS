@@ -44,8 +44,11 @@ build/btos.iso: build/kernel.elf build/initrd.tar boot/grub.cfg
 	cp boot/grub.cfg build/iso/boot/grub/
 	grub-mkrescue -o $@ build/iso 2>/dev/null
 
+# son : carte AC97 branchée sur PulseAudio/PipeWire (« make run QEMU_SON= » pour s'en passer)
+QEMU_SON ?= -audiodev pa,id=son -device AC97,audiodev=son
+
 run: build/btos.iso
-	qemu-system-i386 -cdrom $< -m 1G -serial stdio -k fr -nic user,model=rtl8139
+	qemu-system-i386 -cdrom $< -m 1G -serial stdio -k fr -nic user,model=rtl8139 -machine accel=kvm:tcg $(QEMU_SON)
 
 fonts:
 	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Medium.otf 14 ui14 > kernel/font_ui.h

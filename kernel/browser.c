@@ -8,6 +8,7 @@
 #include "js.h"
 #include "jsrun.h"
 #include "vfs.h"
+#include "video.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -15,7 +16,7 @@ static const uint32_t ACC = RGB(80, 120, 255);
 #define HOME "btos:accueil"
 
 /* ================================================================ structures */
-enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
+enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_VIDEO = 252, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
 typedef struct { int x, y; int off, len; uint8_t font; uint32_t color; int16_t link; int16_t w, h; } run_t;
 
 /* image d'une page : chargée après le texte */
@@ -40,6 +41,7 @@ typedef struct {
     bool img_loading, pending_push; char pending[512]; int gen;
     char js_status[200];
     char status[160];
+    video_t *vid; char vsrc[512];         /* lecteur de la balise <video> (un seul par page) */
 } browser_t;
 
 static const font_t *fnt(int f) {
@@ -210,7 +212,7 @@ static void finish_line(lay_t *L) {
     int asc = 0, h = 0;
     int desc = 0;
     for (int i = L->line_first; i < b->nruns; i++) {
-        if (b->runs[i].font == F_IMG) { if (b->runs[i].h > asc) asc = b->runs[i].h; continue; }
+        if (b->runs[i].font == F_IMG || b->runs[i].font == F_VIDEO) { if (b->runs[i].h > asc) asc = b->runs[i].h; continue; }
         if (b->runs[i].font >= F_BULLET) continue;
         const font_t *f = fnt(b->runs[i].font);
         if (f->ascent > asc) asc = f->ascent;
@@ -220,7 +222,7 @@ static void finish_line(lay_t *L) {
     if (!h) h = fnt(cur_font(L))->height;
     for (int i = L->line_first; i < b->nruns; i++)
         if (b->runs[i].font == F_BULLET) b->runs[i].y = L->y + asc * 6 / 10;
-        else if (b->runs[i].font == F_IMG) b->runs[i].y = L->y + asc - b->runs[i].h;
+        else if (b->runs[i].font == F_IMG || b->runs[i].font == F_VIDEO) b->runs[i].y = L->y + asc - b->runs[i].h;
         else if (b->runs[i].font != F_HR) b->runs[i].y = L->y + asc - fnt(b->runs[i].font)->ascent;
     L->y += h + 4;
     L->line_first = b->nruns;
@@ -480,6 +482,36 @@ static void layout(browser_t *b, int width) {
                 }
                 continue;
             }
+            if (is(name, "video") && !close) {           /* lecteur vidéo (flux BTV1 de la passerelle du PC) */
+                char src[480] = "", ws[12] = "", hs[12] = "", ds[12] = "";
+                attr(tag, tlen, "src", src, sizeof src);
+                attr(tag, tlen, "width", ws, sizeof ws);
+                attr(tag, tlen, "height", hs, sizeof hs);
+                attr(tag, tlen, "data-duree", ds, sizeof ds);
+                int dw = 0, dh = 0, dur = 0;
+                for (char *c = ws; *c >= '0' && *c <= '9'; c++) dw = dw * 10 + *c - '0';
+                for (char *c = hs; *c >= '0' && *c <= '9'; c++) dh = dh * 10 + *c - '0';
+                for (char *c = ds; *c >= '0' && *c <= '9'; c++) dur = dur * 10 + *c - '0';
+                if (dw <= 0) dw = 640;
+                if (dh <= 0) dh = dw * 9 / 16;
+                int maxw = L.right - L.left - L.indent;
+                if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
+                char full[512];
+                if (src[0] && url_resolve(b->url, src, full, sizeof full) && starts(full, "http://")) {
+                    if (!b->vid || strcmp(b->vsrc, full)) {
+                        if (b->vid) video_close(b->vid);
+                        b->vid = video_open(full, dur);
+                        strncpy(b->vsrc, full, sizeof b->vsrc);
+                    }
+                    if (!L.line_empty) newline(&L, false);
+                    run_t *r = run_add(b);
+                    r->x = L.x; r->y = L.y; r->w = dw; r->h = dh + 34; r->font = F_VIDEO; r->off = 0; r->len = 0;
+                    r->link = -1; r->color = 0;
+                    L.x += dw; L.line_empty = false; L.space = false; L.gap = 0;
+                    newline(&L, false);
+                }
+                continue;
+            }
             if (is(name, "input") && !close) {
                 char v[80];
                 if (attr(tag, tlen, "value", v, sizeof v) && v[0]) { char t[90]; snprintf(t, sizeof t, "[%s]", v); emit(&L, t, strlen(t), RGBA(20, 24, 40, 130)); L.space = true; }
@@ -582,6 +614,7 @@ static char *js_banner(const char *host, const char *html, int len, int *outlen)
 }
 
 static void set_html(browser_t *b, const char *html, int len) {
+    if (b->vid) { video_close(b->vid); b->vid = 0; b->vsrc[0] = 0; }   /* nouvelle page : on arrête la vidéo */
     for (int i = 0; i < b->nimgs; i++) if (b->imgs[i].px) kfree(b->imgs[i].px);
     b->nimgs = 0;
     if (b->html) kfree(b->html);
@@ -846,6 +879,22 @@ static char *youtube_page(window_t *w, browser_t *b, const char *html, int len, 
     return out;
 }
 
+/* Passerelle YouTube du PC (tools/passerelle-youtube.py, joignable en 10.0.2.2:8090) : yt-dlp y prépare les pages
+ * et les vidéos. Le résultat est mémorisé 20 secondes pour ne pas la sonder à chaque page. */
+#define GW_HOST "10.0.2.2"
+#define GW_PORT 8090
+static bool gateway_ok(void) {
+    static bool known, ok;
+    static uint32_t when;
+    if (known && ticks - when < 100 * 20) return ok;
+    http_resp_t r;
+    bool got = http_get(GW_HOST, GW_PORT, "/ping", false, &r);
+    ok = got && r.status == 200 && r.len >= 4 && !memcmp(r.body, "BTOS", 4);
+    if (got) kfree(r.body);
+    known = true; when = ticks;
+    return ok;
+}
+
 static void navigate(window_t *w, const char *input, bool push);
 
 static void load(window_t *w, const char *url_in) {
@@ -867,19 +916,31 @@ static void load(window_t *w, const char *url_in) {
         return;
     }
     b->loading = true;
+    bool via_gw = false, yt_no_gw = false;
     for (int hop = 0; hop < 6; hop++) {
         char host[256], path[400]; int port; bool https;
         if (!url_split(url, host, &port, path, &https)) { error_page(b, "Adresse invalide", url, 0); break; }
         snprintf(b->status, sizeof b->status, https ? "Connexion chiffrée à %s..." : "Connexion à %s...", host);
         wm_dirty(); wm_pump();
+        via_gw = false;
+        if (is_youtube(host)) {
+            if (gateway_ok()) {                     /* vrai YouTube (vidéo comprise) via yt-dlp sur le PC */
+                if (!stricmp(host, "youtu.be") && path[1]) { char id[64]; strncpy(id, path + 1, sizeof id); id[11] = 0; snprintf(path, sizeof path, "/watch?v=%s", id); }
+                strcpy(host, GW_HOST); port = GW_PORT; https = false; via_gw = true;
+                snprintf(b->status, sizeof b->status, "YouTube : le PC prépare la page (yt-dlp)...");
+                wm_dirty(); wm_pump();
+                if (!wm_alive(w)) return;
+            } else yt_no_gw = true;
+        }
         uint32_t t0 = ticks;
         http_resp_t r;
         if (is_youtube(host)) {                     /* refus des cookies facultatifs (bannière de consentement) */
             http_cookie = "SOCS=CAI; CONSENT=PENDING+987";
             http_ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 BTOS/0.5";
         }
+        if (via_gw) http_wait_ms = 90000;          /* yt-dlp peut mettre plusieurs secondes à répondre */
         bool ok = http_get(host, port, path, https, &r);
-        http_cookie = http_ua = 0;
+        http_cookie = http_ua = 0; http_wait_ms = 0;
         if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
         if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, https ? url : 0); strcpy(b->status, "Erreur"); break; }
         b->secure = https;
@@ -944,9 +1005,12 @@ static void load(window_t *w, const char *url_in) {
                             r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms, tls_info.cipher);
         else snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - connexion non chiffrée", r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms);
         if (b->js_status[0]) snprintf(b->status, sizeof b->status, "%s", b->js_status);
+        if (via_gw) snprintf(b->status, sizeof b->status, "YouTube via la passerelle du PC (yt-dlp) - %d Ko en %u ms", r.len / 1024, ms);
         strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
         break;
     }
+    if (yt_no_gw && !via_gw)
+        snprintf(b->status, sizeof b->status, "Pour regarder les vidéos : lancez tools/passerelle-youtube.sh sur le PC");
     b->loading = false;
 }
 
@@ -1133,7 +1197,8 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     for (int i = 0; i < b->nruns; i++) {
         run_t *rn = &b->runs[i];
         int y = pr.y + rn->y - b->scroll;
-        if (y > pr.y + pr.h || y < pr.y - 40) continue;
+        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO) ? rn->h : 40) < pr.y) continue;
+        if (rn->font == F_VIDEO) { video_draw(b->vid, &pc, pr.x + rn->x, y, rn->w, rn->h); continue; }
         if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, RGBA(20, 24, 40, 50)); continue; }
         if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
         if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
@@ -1201,7 +1266,14 @@ static void browser_mouse(window_t *w, int ev, int x, int y) {
     if (in_r(btn_home(), x, y)) { navigate(w, HOME, true); return; }
     if (in_r(addr_rect(c), x, y)) { b->addr_focus = true; b->addr_fresh = true; return; }
     b->addr_focus = false;
-    int l = link_at(b, page_rect(c), x, y);
+    rect_t pr = page_rect(c);
+    for (int i = 0; i < b->nruns; i++) {               /* clic sur le lecteur vidéo */
+        run_t *rn = &b->runs[i];
+        if (rn->font != F_VIDEO) continue;
+        int rx = pr.x + rn->x, ry = pr.y + rn->y - b->scroll;
+        if (x >= rx && x < rx + rn->w && y >= ry && y < ry + rn->h && y >= pr.y) { video_click(b->vid, x - rx, y - ry, rn->w, rn->h); return; }
+    }
+    int l = link_at(b, pr, x, y);
     if (l >= 0 && l < b->nlinks) {
         char u[512];
         if (url_resolve(b->url, b->links[l], u, sizeof u)) navigate(w, u, true);
@@ -1249,13 +1321,18 @@ static void browser_key(window_t *w, int k) {
     }
 }
 
+static void browser_close(window_t *w) {
+    browser_t *b = w->data;
+    if (b && b->vid) { video_close(b->vid); b->vid = 0; }
+}
+
 window_t *app_browser(const char *url) {
     window_t *w = wm_open("Navigateur", ICON_BROWSER, 820, 560);
     browser_t *b = kcalloc(sizeof *b);
     b->hover_link = -1; b->pos = -1;
     w->data = b;
     w->paint = browser_paint; w->mouse = browser_mouse; w->key = browser_key;
-    w->scroll = browser_scroll; w->hover = browser_hover;
+    w->scroll = browser_scroll; w->hover = browser_hover; w->on_close = browser_close;
     navigate(w, url ? url : HOME, true);
     return w;
 }
