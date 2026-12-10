@@ -6,26 +6,28 @@ de **vrais programmes Windows (.exe)**.
 
 ![Terminal lançant un .exe Windows](docs/captures/terminal-exe.png)
 
-## Ce qui marche déjà (v0.2 « Brise »)
+## Ce qui marche déjà (v0.3 « Cristal »)
 
 - **Noyau x86 32 bits** démarré par GRUB (Multiboot) : GDT, interruptions, minuterie, horloge.
 - **Pilotes** : clavier AZERTY (accents, touches mortes ^ et ¨) et QWERTY, souris PS/2, écran graphique 1024×768.
 - **Moteur graphique maison** : anti-crénelage, coins arrondis, ombres, flou, texte lissé.
 - **Bureau « verre »** : fenêtres déplaçables, redimensionnables, agrandir/réduire/fermer, dock, menu Démarrer (bouton prisme ou touche Windows), icônes du bureau, horloge.
 - **Réseau maison** : pilote de carte Realtek RTL8139, pile TCP/IP écrite de zéro (Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.1). Commandes `reseau` et `ping` (latence à la milliseconde, utile pour les jeux en ligne).
+- **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Les sites https s'ouvrent (cadenas orange : chiffré, certificat pas encore vérifié).
 - **Navigateur web BTOS** : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
 - **Fluidité** : le curseur est dessiné directement à l'écran, un mouvement de souris ne recompose plus tout le bureau.
 - **Applications** : Terminal, Fichiers, Navigateur, Bloc-notes, À propos.
 - **Programmes Windows (.exe)** : chargeur PE32 + 21 fonctions Win32 réécrites (console, mémoire, temps, `MessageBoxA`). Deux .exe de démonstration, compilés avec le compilateur Windows standard (MinGW).
 
-| Navigateur | Ping | Fichiers et Bloc-notes | .exe graphique |
+| Navigateur (HTTPS) | Ping | Fichiers et Bloc-notes | .exe graphique |
 |---|---|---|---|
-| ![](docs/captures/navigateur.png) | ![](docs/captures/ping.png) | ![](docs/captures/fichiers-bloc-notes.png) | ![](docs/captures/boite-exe.png) |
+| ![](docs/captures/navigateur-https.png) | ![](docs/captures/ping.png) | ![](docs/captures/fichiers-bloc-notes.png) | ![](docs/captures/boite-exe.png) |
 
 ## Limites actuelles (à lire)
 
-- **Pas encore de HTTPS** : la plupart des grands sites (YouTube, Google…) exigent une connexion chiffrée (TLS).
-  Le navigateur affiche alors une page d'explication. Prochaine étape : écrire TLS 1.3.
+- **Certificats pas encore vérifiés** : la connexion HTTPS est chiffrée, mais BTOS ne vérifie pas encore que le site
+  est bien celui qu'il prétend être (signatures RSA/ECDSA + autorités racines). Ne saisissez pas de mot de passe.
+- **Sites en TLS 1.2 uniquement** : pas encore pris en charge (la grande majorité des sites acceptent TLS 1.3).
 - **Pas de JavaScript, d'images ni de vidéo** dans le navigateur pour l'instant.
 - **Jeux en ligne** : les jeux Windows ont besoin de DirectX/OpenGL, de pilotes de carte graphique et de
   centaines de fonctions Win32 qui n'existent pas encore. Le réseau et la mesure de latence sont la première brique.
@@ -61,6 +63,8 @@ kernel/       le noyau (C + assembleur)
   vfs.c       système de fichiers en mémoire
   pe.c        chargeur .exe + API Win32
   net.c       pilote réseau + pile TCP/IP + HTTP
+  crypto.c    SHA-256, HKDF, X25519, AES-GCM, ChaCha20-Poly1305
+  tls.c       client TLS 1.3 (HTTPS)
   browser.c   navigateur web
 programmes/   sources des .exe de démonstration
 rootfs/       fichiers copiés dans le disque virtuel (C:\)
