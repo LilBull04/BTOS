@@ -1,8 +1,9 @@
 /* BTOS — pile réseau écrite de zéro.
- * Pilote : Realtek RTL8139 (carte réseau standard, émulée par QEMU/VirtualBox).
+ * Pilotes : Realtek RTL8139 (ici) et Intel PRO/1000 (e1000.c).
  * Protocoles : Ethernet, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP (client), HTTP/1.1. */
 #include "net.h"
 #include "tls.h"
+#include "e1000.h"
 
 net_info_t net;
 void (*net_idle)(void);
@@ -73,7 +74,15 @@ found:
     return true;
 }
 
+static bool intel;                     /* carte Intel plutôt que Realtek */
+
 static void eth_send_raw(const uint8_t *frame, int len) {
+    if (intel) {
+        uint8_t courte[60] = { 0 };    /* une trame Ethernet fait au moins 60 octets */
+        if (len < 60) { memcpy(courte, frame, len); frame = courte; len = 60; }
+        e1000_envoyer(frame, len);
+        return;
+    }
     if (!io) return;
     if (len < 60) len = 60;
     /* attend que le descripteur soit libre */
@@ -172,8 +181,10 @@ static bool ip_send(uint32_t dst, uint8_t proto, const void *payload, int len) {
 static volatile bool ping_got; static uint16_t ping_seq;
 
 static void icmp_in(ip_t *ip, icmp_t *ic, int len) {
+    if (len < (int)sizeof *ic) return;                   /* paquet tronqué */
     if (ic->type == 8) {                                 /* on répond aux pings */
         uint8_t buf[1500];
+        if (len > (int)sizeof buf) return;               /* trop gros pour la réponse */
         memcpy(buf, ic, len);
         icmp_t *r = (icmp_t *)buf;
         r->type = 0; r->csum = 0; r->csum = checksum(buf, len, 0);
@@ -211,7 +222,7 @@ static bool udp_send(uint32_t dst, uint16_t sport, uint16_t dport, const void *d
 static void udp_in(udp_t *u, int len) {
     if (ntohs(u->dport) != udp_port || udp_len) return;
     int n = ntohs(u->len) - sizeof *u;
-    if (n < 0 || n > len - (int)sizeof *u) return;
+    if (n < 0 || n > len - (int)sizeof *u || n > (int)sizeof udp_buf) return;
     memcpy(udp_buf, u + 1, n);
     udp_len = n;
 }
@@ -370,8 +381,10 @@ static void tcp_in(ip_t *ip, tcp_t *t, int len) {
                 int nc = tc.cap * 2; while (nc < tc.len + dl) nc *= 2;
                 if (nc > tc.max) nc = tc.max;
                 uint8_t *nb = kmalloc(nc + 1);
-                memcpy(nb, tc.buf, tc.len); kfree(tc.buf);
-                tc.buf = nb; tc.cap = nc;
+                if (nb) {                                /* sinon on garde l'ancien tampon */
+                    memcpy(nb, tc.buf, tc.len); kfree(tc.buf);
+                    tc.buf = nb; tc.cap = nc;
+                }
             }
             int n = tc.len + dl <= tc.cap ? dl : tc.cap - tc.len;
             memcpy(tc.buf + tc.len, data, n);
@@ -467,7 +480,36 @@ void tcp_close(void) {
 }
 
 /* ---------------------------------------------------------------- réception */
+/* Traite une trame Ethernet reçue ; « taille » ne compte pas le CRC. */
+static void trame_recue(uint8_t *f, int taille) {
+    eth_t *e = (eth_t *)f;
+    int plen = taille - (int)sizeof *e;
+    uint16_t type = ntohs(e->type);
+    if (type == 0x0806) arp_in((arp_t *)(e + 1));
+    else if (type == 0x0800) {
+        ip_t *ip = (ip_t *)(e + 1);
+        int hl = (ip->vihl & 15) * 4, tl = ntohs(ip->len);
+        if (tl > plen) tl = plen;
+        if (net.configured || ip->proto == 17) {
+            if (net.configured && ip->dst == net.ip) arp_add(ip->src, e->src);
+            uint8_t *pl = (uint8_t *)ip + hl;
+            if (ip->proto == 1) icmp_in(ip, (icmp_t *)pl, tl - hl);
+            if (ip->proto == 17) udp_in((udp_t *)pl, tl - hl);
+            if (ip->proto == 6) tcp_in(ip, (tcp_t *)pl, tl - hl);
+        }
+    }
+}
+
 void net_poll(void) {
+    if (intel) {
+        uint8_t *trame;
+        int taille;
+        for (int budget = 0; budget < 64 && (taille = e1000_recevoir(&trame)); budget++) {
+            trame_recue(trame, taille);
+            e1000_liberer();
+        }
+        return;
+    }
     if (!io) return;
     for (int budget = 0; budget < 64 && !(inb(io + 0x37) & 1); budget++) {
         uint8_t *p = rxbuf + rx_off;
@@ -476,23 +518,7 @@ void net_poll(void) {
             outb(io + 0x37, 0x04); outb(io + 0x37, 0x0C); rx_off = 0; outw(io + 0x38, 0xFFF0);
             break;
         }
-        uint8_t *f = p + 4;
-        eth_t *e = (eth_t *)f;
-        int plen = len - 4 - sizeof *e;
-        uint16_t type = ntohs(e->type);
-        if (type == 0x0806) arp_in((arp_t *)(e + 1));
-        else if (type == 0x0800) {
-            ip_t *ip = (ip_t *)(e + 1);
-            int hl = (ip->vihl & 15) * 4, tl = ntohs(ip->len);
-            if (tl > plen) tl = plen;
-            if (net.configured || ip->proto == 17) {
-                if (net.configured && ip->dst == net.ip) arp_add(ip->src, e->src);
-                uint8_t *pl = (uint8_t *)ip + hl;
-                if (ip->proto == 1) icmp_in(ip, (icmp_t *)pl, tl - hl);
-                if (ip->proto == 17) udp_in((udp_t *)pl, tl - hl);
-                if (ip->proto == 6) tcp_in(ip, (tcp_t *)pl, tl - hl);
-            }
-        }
+        trame_recue(p + 4, len - 4);
         rx_off = (rx_off + len + 4 + 3) & ~3u;
         rx_off %= RX_SIZE;
         outw(io + 0x38, rx_off - 16);
@@ -604,6 +630,10 @@ void net_init(void) {
     if (!tsc_per_ms) tsc_per_ms = 1;
 
     net.up = rtl_init();
+    if (!net.up && e1000_init(net.mac)) {
+        intel = net.up = true;
+        net.card = "Intel PRO/1000";
+    }
     kprintf("Reseau : %s\n", net.up ? net.card : "aucune carte detectee");
     if (net.up) net_dhcp();
 }
