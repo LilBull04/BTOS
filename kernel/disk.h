@@ -7,8 +7,11 @@
 #endif
 
 /* ---------------------------------------------------------------- ata.c */
+enum { DISK_ATA, DISK_AHCI };
 typedef struct {
-    uint16_t io, ctl;          /* ports du canal (0x1F0/0x3F6 ou 0x170/0x376) */
+    uint8_t kind;              /* DISK_ATA (IDE, ata.c) ou DISK_AHCI (SATA, ahci.c) */
+    void *port;                /* AHCI : état du port */
+    uint16_t io, ctl;          /* IDE : ports du canal (0x1F0/0x3F6 ou 0x170/0x376) */
     bool slave, lba48;
     uint64_t sectors;          /* secteurs de 512 octets */
     char model[41];
@@ -19,6 +22,10 @@ int     disk_count(void);
 disk_t *disk_get(int i);
 bool    disk_read(disk_t *d, uint64_t lba, int count, void *buf);         /* count : 1 à 256 secteurs */
 bool    disk_write(disk_t *d, uint64_t lba, int count, const void *buf);
+
+/* ---------------------------------------------------------------- ahci.c */
+int  ahci_init(disk_t *out, int max);                                     /* renvoie le nombre de disques */
+bool ahci_rw(disk_t *d, uint64_t lba, int count, void *buf, bool write);
 
 /* ---------------------------------------------------------------- fat.c */
 typedef struct fat fat_t;

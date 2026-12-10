@@ -1,10 +1,10 @@
-/* BTOS — pilote de disque ATA (IDE) en mode PIO, écrit d'après la documentation publique (OSDev, norme ATA).
+/* BTOS — disques : liste commune, et pilote ATA (IDE) en mode PIO, écrit d'après la documentation publique (OSDev, norme ATA).
  * Les deux canaux classiques (0x1F0 et 0x170), maître et esclave. Les lecteurs de CD (ATAPI) et les disques
- * SATA en mode AHCI ne sont pas pris en charge ici. Les transferts se font mot par mot (16 bits) par le port
+ * SATA en mode AHCI passent par ahci.c. Les transferts se font mot par mot (16 bits) par le port
  * de données, sans interruption (bit nIEN). */
 #include "disk.h"
 
-static disk_t disks[4];
+static disk_t disks[8];
 static int ndisks;
 
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
@@ -48,7 +48,7 @@ static void probe(uint16_t io, uint16_t ctl, bool slave) {
     d.lba48 = (id[83] & (1 << 10)) != 0;
     if (d.lba48) d.sectors = (uint64_t)id[100] | (uint64_t)id[101] << 16 | (uint64_t)id[102] << 32 | (uint64_t)id[103] << 48;
     if (!d.sectors) d.sectors = (uint32_t)id[60] | (uint32_t)id[61] << 16;
-    if (!d.sectors || ndisks == 4) return;
+    if (!d.sectors || ndisks == 8) return;
     disks[ndisks++] = d;
     kprintf("Disque : %s, %u Mo%s\n", d.model, (uint32_t)(d.sectors / 2048), d.lba48 ? " (LBA48)" : "");
 }
@@ -59,7 +59,8 @@ void disk_init(void) {
     probe(0x1F0, 0x3F6, true);
     probe(0x170, 0x376, false);
     probe(0x170, 0x376, true);
-    if (!ndisks) kprintf("Disque : aucun disque ATA\n");
+    ndisks += ahci_init(disks + ndisks, 8 - ndisks);
+    if (!ndisks) kprintf("Disque : aucun disque (IDE ou SATA/AHCI)\n");
 }
 
 int disk_count(void) { return ndisks; }
@@ -89,6 +90,7 @@ static bool command(disk_t *d, uint64_t lba, int count, bool write) {
 }
 
 bool disk_read(disk_t *d, uint64_t lba, int count, void *buf) {
+    if (d->kind == DISK_AHCI) return ahci_rw(d, lba, count, buf, false);
     if (!command(d, lba, count, false)) return false;
     uint8_t *p = buf;
     for (int i = 0; i < count; i++) {
@@ -101,6 +103,7 @@ bool disk_read(disk_t *d, uint64_t lba, int count, void *buf) {
 }
 
 bool disk_write(disk_t *d, uint64_t lba, int count, const void *buf) {
+    if (d->kind == DISK_AHCI) return ahci_rw(d, lba, count, (void *)buf, true);
     if (!command(d, lba, count, true)) return false;
     const uint8_t *p = buf;
     for (int i = 0; i < count; i++) {

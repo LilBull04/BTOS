@@ -23,10 +23,11 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Si BTOS est installé sur un disque ATA
   (install.c), les fichiers de la partition FAT32 sont chargés par-dessus au démarrage et chaque `vfs_write`,
   `vfs_remove`, `vfs_mkdir` est aussi écrit sur le disque (`vfs_set_store`). `\Systeme` vient toujours de l'archive.
-- Disque : ata.c (PIO, sans IRQ), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat).
+- Disque : ata.c (IDE en PIO, sans IRQ, + liste commune des disques), ahci.c (SATA/AHCI par DMA, emplacement de
+  commande 0, sans IRQ ; adresses physiques = adresses du noyau car pas de pagination), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat).
   Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le
   noyau ELF et l'initrd, mode VESA, infos Multiboot), noyau au secteur 64, partition FAT32 à partir du secteur 32768 (16 Mo).
-  BIOS (Legacy) seulement, pas d'UEFI ni d'AHCI pour l'instant. Le noyau et le chargeur sont copiés dans l'initrd
+  BIOS (Legacy) seulement, pas d'UEFI, de NVMe ni d'USB pour l'instant. Test SATA : `qemu-system-i386 -machine q35 ...`. Le noyau et le chargeur sont copiés dans l'initrd
   (`\Systeme\noyau.elf`, `\Systeme\demarrage\`) par le Makefile pour que l'installateur les trouve.
 - .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
   **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.

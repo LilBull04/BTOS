@@ -221,11 +221,11 @@ static void inst_paint(window_t *w, surface_t *s, rect_t c) {
     }
     fill_round(s, c.x + 20, c.y + 80, c.w - 40, 46, 10, RGBA(255, 200, 80, 70));
     draw_text(s, font_ui, c.x + 32, c.y + 86, "Attention : tout le contenu du disque choisi sera effacé.", TXT);
-    draw_text(s, font_ui, c.x + 32, c.y + 104, "Démarrage BIOS (« Legacy ») ; disques IDE/ATA seulement pour l'instant.", DIM);
+    draw_text(s, font_ui, c.x + 32, c.y + 104, "Démarrage BIOS (« Legacy ») ; disques IDE ou SATA (AHCI). Pas encore d'UEFI ni d'USB.", DIM);
     if (!disk_count()) {
         draw_text(s, font_ui, c.x + 30, c.y + 150, "Aucun disque compatible n'a été trouvé.", TXT);
         draw_text(s, font_ui, c.x + 30, c.y + 172, "Dans QEMU : ajoutez un disque avec -hda disque.img (voir le Lisez-moi).", DIM);
-        draw_text(s, font_ui, c.x + 30, c.y + 194, "Les disques SATA en mode AHCI ne sont pas encore pris en charge.", DIM);
+        draw_text(s, font_ui, c.x + 30, c.y + 194, "Les disques NVMe et les clés USB ne sont pas encore pris en charge.", DIM);
         return;
     }
     for (int i = 0; i < disk_count(); i++) {

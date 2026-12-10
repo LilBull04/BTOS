@@ -37,7 +37,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 - [x] BTIA : l'IA locale agit sur BTOS (13 outils, confirmations pour les actions risquées)
 
 ## v0.11 « Racines » — fait
-- [x] Pilote de disque ATA/IDE (ata.c), système de fichiers FAT32 avec noms longs (fat.c, tests dans `tests/fat`)
+- [x] Pilotes de disque IDE (ata.c) et SATA/AHCI par DMA (ahci.c), système de fichiers FAT32 avec noms longs (fat.c, tests dans `tests/fat`)
 - [x] Chargeur de démarrage maison (boot/mbr.asm + boot/etape2.asm) : BTOS démarre du disque sans GRUB
 - [x] Installateur (menu « Installer BTOS sur le disque » ou `disque installer`) ; C:\ est enregistré sur le disque
 - [x] Terminal : `disque`, `md`, `del`, `echo texte > fichier`
@@ -64,7 +64,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | Pagination (mémoire virtuelle) | | prérequis pour isoler les programmes |
 | Multitâche (plusieurs programmes en même temps) | | ordonnanceur + changement de contexte |
 | Anneau 3 pour les .exe + appels système | | un .exe qui plante ne doit plus faire planter l'OS |
-| Pilote disque (ATA/AHCI) + système de fichiers FAT32 | LilBull04 (+ son Claude) | ATA (IDE) + FAT32 + installation sur disque faits (v0.11) ; restent AHCI (SATA), USB, UEFI |
+| Pilote disque (ATA/AHCI) + système de fichiers FAT32 | LilBull04 (+ son Claude) | IDE + SATA (AHCI) + FAT32 + installation sur disque faits (v0.11) ; restent NVMe, USB, UEFI |
 | Démarrage UEFI (PCs récents) | | aujourd'hui : BIOS/Legacy uniquement |
 
 ## v0.3 — vrais programmes Windows

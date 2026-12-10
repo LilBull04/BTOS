@@ -381,8 +381,8 @@ static void term_exec(window_t *w, char *line) {
     else if (!stricmp(line, "disque") && !stricmp(arg, "installer")) app_installer();
     else if (!stricmp(line, "disque")) {
         tprintf(w, "%s\n", storage_info());
-        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048));
-        if (!disk_count()) tprintf(w, "  aucun disque ATA (IDE) détecté\n");
+        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo (%s)\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048), disk_get(i)->kind == DISK_AHCI ? "SATA" : "IDE");
+        if (!disk_count()) tprintf(w, "  aucun disque IDE ou SATA détecté\n");
     }
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();
