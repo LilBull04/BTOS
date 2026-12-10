@@ -1,5 +1,8 @@
 # CLAUDE.md — règles du projet BTOS
 
+> **Reprise en cours :** lire `REPRISE.md` en premier (état du projet, travail YouTube en cours, commandes).
+
+
 Ce fichier est lu automatiquement par Claude Code. Il sert de contexte commun aux deux
 développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une décision change.
 
