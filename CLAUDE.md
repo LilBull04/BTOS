@@ -1,0 +1,40 @@
+# CLAUDE.md — règles du projet PrismeOS
+
+Ce fichier est lu automatiquement par Claude Code. Il sert de contexte commun aux deux
+développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une décision change.
+
+## Le projet
+- OS écrit **de zéro** : aucun code de Linux, de Windows, ni d'un autre OS. Pas de copier-coller
+  de projets existants (ReactOS, Wine, SerenityOS…). On peut s'inspirer des documentations
+  publiques (OSDev wiki, spécifications Microsoft du format PE, Intel SDM).
+- Objectif : faire tourner les programmes Windows (.exe) en réimplémentant l'API Win32 nous-mêmes.
+- Style visuel « verre » : fenêtres translucides et floutées, coins arrondis (14 px), ombres douces,
+  texte sombre sur verre clair, accent bleu `RGB(80,120,255)`. Rester cohérent avec `wm.c`.
+- Langue : interface, messages et commentaires **en français**.
+
+## Architecture (v0.1)
+- x86 32 bits, mode protégé, pas encore de pagination ni de multitâche (tout en anneau 0).
+- Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
+- Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
+- Fenêtres : `window_t` avec des fonctions `paint`, `key`, `mouse`. Une app = une fonction `app_xxx()` dans apps.c.
+- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Écriture en RAM seulement.
+- .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
+  **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.
+  Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
+- Chaînes : UTF-8 dans le code ; les octets Latin-1 isolés (claviers, .exe) sont aussi acceptés par `utf8_next`.
+
+## Conventions
+- C11 (gnu11), freestanding, pas de bibliothèque standard : utiliser lib.c.
+- Indentation 4 espaces, accolades sur la même ligne, noms en `snake_case`.
+- Pas d'avertissement de compilation toléré (`make` doit être propre).
+- Tester avec `make run` avant chaque pull request ; joindre une capture si l'interface change.
+
+## Travail à deux
+- Une branche par fonctionnalité (`feat/pilote-disque`, `feat/win32-fenetres`…), puis pull request.
+- Se répartir par fichier/module pour éviter les conflits ; annoncer dans `docs/FEUILLE-DE-ROUTE.md`
+  qui prend quoi (colonne « Qui »).
+
+## Commandes
+- `make` : construit `build/prismeos.iso`
+- `make run` : lance dans QEMU (journal du noyau sur le terminal via le port série)
+- `make fonts` : régénère les polices (Python + Pillow)

@@ -1,0 +1,55 @@
+/* PrismeOS — gestionnaire de fenêtres « Verre » */
+#pragma once
+#include "gfx.h"
+
+#define TITLE_H 38
+#define WIN_RADIUS 14
+
+enum { EV_DOWN, EV_UP, EV_MOVE, EV_DBLCLICK };
+enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM };
+
+typedef struct window window_t;
+struct window {
+    char title[64];
+    int icon;
+    int x, y, w, h;                 /* rectangle extérieur, barre de titre comprise */
+    int sx, sy, sw, sh;             /* position sauvegardée avant agrandissement */
+    bool minimized, maximized, closed;
+    bool resizable, dialog;
+    void *data;
+    void (*paint)(window_t *, surface_t *, rect_t client);
+    void (*key)(window_t *, int key);
+    void (*mouse)(window_t *, int ev, int x, int y);   /* coordonnées relatives à la zone client */
+    void (*on_close)(window_t *);
+    window_t *next;                 /* ordre d'empilement : du fond vers le premier plan */
+};
+
+void wm_init(void);
+void wm_run(void);                  /* boucle principale, ne revient jamais */
+void wm_pump(void);                 /* traite les événements en attente et redessine (utilisé pendant les .exe) */
+window_t *wm_open(const char *title, int icon, int w, int h);
+void wm_close(window_t *w);
+void wm_focus(window_t *w);
+bool wm_alive(window_t *w);
+window_t *wm_focused(void);
+void wm_dirty(void);
+rect_t wm_client(window_t *w);
+void draw_icon(surface_t *s, int type, int x, int y, int size);
+void wm_message_box(const char *title, const char *text);   /* boîte modale (bloquante) */
+void wm_notify(const char *text);                           /* petite notification en haut à droite */
+extern char tz_name[8];
+extern int tz_offset;
+void power_off(void);
+void reboot(void);
+
+/* applications intégrées (apps.c) */
+window_t *app_terminal(void);
+window_t *app_files(const char *dir);
+window_t *app_notes(const char *path);
+window_t *app_about(void);
+void open_path(const char *path, window_t *console);
+void term_write(window_t *t, const char *s, int len);
+int  term_read_line(window_t *t, char *buf, int max);   /* bloquant ; -1 si la fenêtre est fermée */
+bool term_is(window_t *w);
+void term_color(window_t *t, int attr);                 /* attribut couleur style console Windows */
+extern bool kbd_azerty;

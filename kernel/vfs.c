@@ -1,0 +1,73 @@
+/* PrismeOS — système de fichiers en mémoire, initialisé depuis une archive TAR chargée au démarrage */
+#include "vfs.h"
+
+static vfs_file_t files[VFS_MAX];
+static int nfiles;
+
+static uint32_t octal(const char *s, int n) {
+    uint32_t v = 0;
+    while (n-- && *s >= '0' && *s <= '7') v = v * 8 + (*s++ - '0');
+    return v;
+}
+
+void vfs_init(const uint8_t *tar, size_t len) {
+    size_t off = 0;
+    while (off + 512 <= len && tar[off] && nfiles < VFS_MAX) {
+        const char *h = (const char *)tar + off;
+        uint32_t size = octal(h + 124, 12);
+        char type = h[156];
+        const char *name = h;
+        if (name[0] == '.' && name[1] == '/') name += 2;
+        if (*name && (type == '0' || type == 0 || type == '5')) {
+            vfs_file_t *f = &files[nfiles++];
+            f->name[0] = '/';
+            strncpy(f->name + 1, name, sizeof f->name - 1);
+            int l = strlen(f->name);
+            if (l > 1 && f->name[l - 1] == '/') f->name[l - 1] = 0;
+            f->is_dir = type == '5';
+            f->size = size;
+            f->data = (uint8_t *)tar + off + 512;
+        }
+        off += 512 + ((size + 511) & ~511u);
+    }
+    kprintf("VFS : %d entrees\n", nfiles);
+}
+
+int vfs_count(void) { return nfiles; }
+vfs_file_t *vfs_get(int i) { return i >= 0 && i < nfiles ? &files[i] : 0; }
+
+vfs_file_t *vfs_find(const char *path) {
+    for (int i = 0; i < nfiles; i++) if (!stricmp(files[i].name, path)) return &files[i];
+    return 0;
+}
+
+vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size) {
+    vfs_file_t *f = vfs_find(path);
+    if (!f) {
+        if (nfiles >= VFS_MAX) return 0;
+        f = &files[nfiles++];
+        strncpy(f->name, path, sizeof f->name);
+        f->is_dir = false;
+    }
+    uint8_t *buf = kmalloc(size + 1);
+    memcpy(buf, data, size);
+    buf[size] = 0;
+    f->data = buf;
+    f->size = size;
+    return f;
+}
+
+/* vrai si `path` est un enfant direct du dossier `dir` */
+bool vfs_in_dir(const char *path, const char *dir) {
+    size_t dl = strlen(dir);
+    if (dl == 1) dl = 0;                       /* racine "/" */
+    if (strncmp(path, dir, dl) != 0 || path[dl] != '/' || !path[dl + 1]) return false;
+    for (const char *p = path + dl + 1; *p; p++) if (*p == '/') return false;
+    return true;
+}
+
+const char *vfs_basename(const char *path) {
+    const char *b = path;
+    for (const char *p = path; *p; p++) if (*p == '/' && p[1]) b = p + 1;
+    return b;
+}

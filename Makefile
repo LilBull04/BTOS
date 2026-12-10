@@ -1,0 +1,62 @@
+# PrismeOS — construction
+#   make        construit build/prismeos.iso
+#   make run    lance l'ISO dans QEMU
+#   make fonts  régénère les polices (nécessite Python + Pillow et les polices Inter / DejaVu)
+
+CC      := gcc
+AS      := nasm
+WINCC   := i686-w64-mingw32-gcc
+CFLAGS  := -m32 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -nostdlib \
+           -mno-sse -mno-mmx -O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11 -Ikernel
+LDFLAGS := -m elf_i386 -T kernel/linker.ld -nostdlib
+WINFLAGS:= -O2 -nostdlib -e _start@0 -Wl,--dynamicbase -fno-builtin
+
+SRC  := $(wildcard kernel/*.c)
+OBJ  := $(SRC:kernel/%.c=build/%.o) build/boot.o
+EXES := build/rootfs/Programmes/bonjour.exe build/rootfs/Programmes/fenetre.exe
+
+all: build/prismeos.iso
+
+build/%.o: kernel/%.c kernel/*.h | build
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/boot.o: kernel/boot.asm | build
+	$(AS) -f elf32 $< -o $@
+
+build/kernel.elf: $(OBJ)
+	ld $(LDFLAGS) $(OBJ) -o $@
+
+build/rootfs/Programmes/bonjour.exe: programmes/bonjour.c | build
+	@mkdir -p $(dir $@)
+	$(WINCC) $(WINFLAGS) -mconsole $< -o $@ -lkernel32
+
+build/rootfs/Programmes/fenetre.exe: programmes/fenetre.c | build
+	@mkdir -p $(dir $@)
+	$(WINCC) $(WINFLAGS) -mwindows $< -o $@ -lkernel32 -luser32
+
+build/initrd.tar: $(EXES) $(shell find rootfs -type f)
+	cp -r rootfs/. build/rootfs/
+	cd build/rootfs && tar --format=ustar -cf ../initrd.tar *
+
+build/prismeos.iso: build/kernel.elf build/initrd.tar boot/grub.cfg
+	mkdir -p build/iso/boot/grub
+	cp build/kernel.elf build/initrd.tar build/iso/boot/
+	cp boot/grub.cfg build/iso/boot/grub/
+	grub-mkrescue -o $@ build/iso 2>/dev/null
+
+run: build/prismeos.iso
+	qemu-system-i386 -cdrom $< -m 256M -serial stdio -k fr
+
+fonts:
+	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Medium.otf 14 ui14 > kernel/font_ui.h
+	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-SemiBold.otf 15 bold15 > kernel/font_bold.h
+	python3 tools/genfont.py /usr/share/fonts/opentype/inter/Inter-Bold.otf 28 big28 > kernel/font_big.h
+	python3 tools/genfont.py /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf 14 mono14 > kernel/font_mono.h
+
+build:
+	mkdir -p build
+
+clean:
+	rm -rf build
+
+.PHONY: all run fonts clean
