@@ -6,7 +6,7 @@ de **vrais programmes Windows (.exe)**.
 
 ![Terminal lançant un .exe Windows](docs/captures/terminal-exe.png)
 
-## Ce qui marche déjà (v0.5 « Écran »)
+## Ce qui marche déjà (v0.6 « Fenêtre »)
 
 - **Noyau x86 32 bits** démarré par GRUB (Multiboot) : GDT, interruptions, minuterie, horloge.
 - **Pilotes** : clavier AZERTY (accents, touches mortes ^ et ¨) et QWERTY, souris PS/2, écran graphique 1024×768.
@@ -15,7 +15,8 @@ de **vrais programmes Windows (.exe)**.
 - **Réseau maison** : pilote de carte Realtek RTL8139, pile TCP/IP écrite de zéro (Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.1). Commandes `reseau` et `ping` (latence à la milliseconde, utile pour les jeux en ligne).
 - **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Les sites https s'ouvrent (cadenas orange : chiffré, certificat pas encore vérifié).
 - **Moteur JavaScript écrit de zéro** : variables, fonctions et fermetures, objets, tableaux, classes et héritage, déstructuration, gabarits, exceptions, JSON, Math… Il donne les mêmes résultats que Node.js sur nos tests (`tests/js/`). Console dans le Terminal (`js`) et scripts des pages web (`document.write`, `getElementById`, `alert`).
-- **YouTube** : le moteur JavaScript de BTOS exécute les données que YouTube place dans ses pages (`ytInitialData`), puis le script `/Systeme/youtube.js` construit la page : recherche (tapez `yt` suivi de mots-clés), miniatures, titres, chaînes, vues, page vidéo avec description et suggestions. La lecture des vidéos demandera un décodeur vidéo.
+- **Écran distant (vrai YouTube)** : client VNC écrit de zéro. BTOS affiche en direct l'écran d'un vrai Chrome lancé sur le PC hôte et lui envoie souris, molette et clavier. C'est Chrome (sur le PC) qui affiche YouTube : BTOS montre son écran. Voir « Le vrai YouTube » plus bas.
+- **YouTube version BTOS** : le moteur JavaScript de BTOS exécute les données que YouTube place dans ses pages (`ytInitialData`), puis le script `/Systeme/youtube.js` construit la page : recherche (tapez `yt` suivi de mots-clés), miniatures, titres, chaînes, vues, page vidéo avec description et suggestions. La lecture des vidéos demandera un décodeur vidéo.
 - **Images JPEG** décodées par BTOS et affichées dans les pages (coins arrondis, cliquables).
 - **Navigateur web BTOS** : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
 - **Fluidité** : le curseur est dessiné directement à l'écran, un mouvement de souris ne recompose plus tout le bureau.
@@ -35,6 +36,20 @@ de **vrais programmes Windows (.exe)**.
 - **Jeux en ligne** : les jeux Windows ont besoin de DirectX/OpenGL, de pilotes de carte graphique et de
   centaines de fonctions Win32 qui n'existent pas encore. Le réseau et la mesure de latence sont la première brique.
 - Carte réseau prise en charge : Realtek RTL8139 (proposée par QEMU). Les cartes Intel (e1000, utilisée par VirtualBox) et les cartes récentes viendront ensuite.
+
+## Le vrai YouTube dans BTOS (Écran distant)
+
+BTOS ne sait pas encore afficher lui-même des sites aussi complexes que YouTube. En attendant, l'application
+**Écran distant** affiche un vrai Chrome qui tourne sur ton PC :
+
+```bash
+sudo apt install xvfb x11vnc chromium      # une seule fois (ou google-chrome)
+./tools/chrome-distant.sh                  # lance Chrome sur YouTube, en arrière-plan
+make run                                   # dans un autre terminal : démarre BTOS
+```
+
+Dans BTOS, double-clique sur **Chrome distant**. Le partage n'écoute que sur ce PC (127.0.0.1) : QEMU y accède par
+l'adresse 10.0.2.2, les autres machines du réseau ne peuvent pas s'y connecter.
 
 ## Construire et lancer
 
@@ -72,6 +87,7 @@ kernel/       le noyau (C + assembleur)
   js.c        moteur JavaScript (analyseur + interpréteur)
   jsrun.c     exécution de JavaScript sur sa propre pile
   jpeg.c      décodeur d'images JPEG
+  vnc.c       écran distant (protocole VNC/RFB)
 programmes/   sources des .exe de démonstration
 rootfs/       fichiers copiés dans le disque virtuel (C:\)
 tools/        outils de construction (génération des polices)

@@ -6,7 +6,7 @@
 #include "js.h"
 #include "jsrun.h"
 
-#define VERSION "0.5 « Écran »"
+#define VERSION "0.6 « Fenêtre »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -191,6 +191,7 @@ static void cmd_help(window_t *w) {
         "  ping <adresse>    mesure la latence (utile pour les jeux en ligne)\n"
         "  web [adresse]     ouvre le navigateur\n"
         "  js [fichier.js]   console JavaScript, ou exécute un fichier\n"
+        "  distant [ip:port] écran distant (VNC), par défaut 10.0.2.2:5905\n"
         "  ver               version de BTOS\n"
         "  clavier azerty|qwerty   change la disposition du clavier\n"
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
@@ -316,6 +317,7 @@ static void term_exec(window_t *w, char *line) {
         }
     }
     else if (!stricmp(line, "web")) app_browser(*arg ? arg : 0);
+    else if (!stricmp(line, "distant")) app_remote(*arg ? arg : 0);
     else if (!stricmp(line, "js")) {
         if (*arg) {                                          /* js fichier.js */
             path_resolve(t->cwd, arg, path, sizeof path);

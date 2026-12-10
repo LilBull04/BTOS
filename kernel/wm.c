@@ -38,6 +38,9 @@ void reboot(void) {
 }
 
 void wm_dirty(void) { dirty = true; }
+
+static void (*idle_fns[8])(void); static int nidle;
+void wm_add_idle(void (*fn)(void)) { if (nidle < 8) idle_fns[nidle++] = fn; }
 window_t *wm_focused(void) { return focused; }
 
 bool wm_alive(window_t *w) {
@@ -163,6 +166,16 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         fill_rect(s, cx - lw / 2, cy - r, lw, 2 * r, c);
         fill_rect(s, cx - r * 85 / 100, cy - r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
         fill_rect(s, cx - r * 85 / 100, cy + r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
+        break;
+    }
+    case ICON_REMOTE: {                     /* écran + flèche : affichage d'un autre ordinateur */
+        icon_base(s, x, y, sz, RGB(255, 120, 120), RGB(210, 50, 80));
+        fill_round(s, x + u * 18 / 100, y + u * 24 / 100, u * 64 / 100, u * 42 / 100, u / 16 + 1, RGBA(255, 255, 255, 240));
+        fill_rect(s, x + u * 44 / 100, y + u * 66 / 100, u * 12 / 100, u * 8 / 100, RGBA(255, 255, 255, 240));
+        fill_rect(s, x + u * 32 / 100, y + u * 74 / 100, u * 36 / 100, lw, RGBA(255, 255, 255, 240));
+        int cx = x + u / 2, cy = y + u * 45 / 100;
+        for (int k = 0; k <= u * 12 / 100; k++) fill_rect(s, cx - u * 5 / 100, cy - u * 12 / 100 + k, k * 2 / 3 + 1, 1, RGB(210, 50, 80));
+        for (int k = 0; k <= u * 12 / 100; k++) fill_rect(s, cx - u * 5 / 100, cy + u * 12 / 100 - k, k * 2 / 3 + 1, 1, RGB(210, 50, 80));
         break;
     }
     case ICON_PRISM: {
@@ -306,6 +319,7 @@ static const launcher_t desk_items[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "Chrome distant", ICON_REMOTE, "app:remote" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
     { "Fenetre.exe", ICON_EXE, "/Programmes/fenetre.exe" },
@@ -322,6 +336,7 @@ static const launcher_t pinned[] = {
 #define NPIN 5
 static const launcher_t menu_items[] = {
     { "Navigateur web", ICON_BROWSER, "app:browser" },
+    { "Écran distant (vrai YouTube)", ICON_REMOTE, "app:remote" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -329,7 +344,7 @@ static const launcher_t menu_items[] = {
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
     { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 7
+#define NMENU 8
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -337,10 +352,11 @@ static void launch(const char *t) {
     else if (!strcmp(t, "app:notes")) app_notes(0);
     else if (!strcmp(t, "app:about")) app_about();
     else if (!strcmp(t, "app:browser")) app_browser(0);
+    else if (!strcmp(t, "app:remote")) app_remote(0);
     else open_path(t, 0);
 }
 
-static rect_t desk_rect(int i) { return (rect_t){ 18, 14 + i * 92, 88, 88 }; }
+static rect_t desk_rect(int i) { return (rect_t){ 18, 10 + i * 84, 88, 82 }; }
 
 /* éléments du dock : 0 = Démarrer, 1..NPIN = épinglés, puis fenêtres non épinglées */
 #define DOCK_ITEM 46
@@ -372,7 +388,7 @@ static rect_t dock_item(int i) {
 
 static rect_t menu_rect(void) {
     rect_t d = dock_rect();
-    return (rect_t){ d.x, d.y - 12 - 476, 320, 476 };
+    return (rect_t){ d.x, d.y - 12 - 522, 320, 522 };
 }
 static rect_t menu_item(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12, m.y + 88 + i * 46, m.w - 24, 42 }; }
 static rect_t menu_power(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12 + i * 150, m.y + m.h - 54, 144, 40 }; }
@@ -407,8 +423,8 @@ static void paint_desktop(void) {
         rect_t r = desk_rect(i);
         if (sel_desk == i || hover_desk == i)
             fill_round(&screen, r.x, r.y, r.w, r.h, 12, RGBA(255, 255, 255, sel_desk == i ? 70 : 35));
-        draw_icon(&screen, desk_items[i].icon, r.x + 20, r.y + 8, 48);
-        rect_t tr = { r.x - 4, r.y + 60, r.w + 8, 24 };
+        draw_icon(&screen, desk_items[i].icon, r.x + 22, r.y + 6, 44);
+        rect_t tr = { r.x - 4, r.y + 54, r.w + 8, 24 };
         draw_text_center(&screen, font_ui, (rect_t){ tr.x + 1, tr.y + 1, tr.w, tr.h }, desk_items[i].label, RGBA(0, 0, 0, 140));
         draw_text_center(&screen, font_ui, tr, desk_items[i].label, RGB(255, 255, 255));
     }
@@ -641,6 +657,8 @@ void wm_pump(void) {
     mouse_evt_t e;
     bool moved = false;
     net_poll();
+    static int idle_depth;
+    if (!idle_depth) { idle_depth++; for (int i = 0; i < nidle; i++) idle_fns[i](); idle_depth--; }
     while (mouse_get(&e)) {
         mx += e.dx; my += e.dy;
         if (mx < 0) mx = 0;

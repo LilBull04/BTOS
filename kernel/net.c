@@ -327,18 +327,49 @@ bool dns_resolve(const char *host, uint32_t *ip) {
 
 /* ---------------------------------------------------------------- TCP (client simple) */
 enum { T_CLOSED, T_SYN_SENT, T_EST };
-static struct {
+/* plusieurs connexions possibles : « tc » désigne la connexion courante (voir tcp_use) */
+typedef struct {
     int state; uint32_t rip; uint16_t rport, lport;
     uint32_t snd_nxt, snd_una, rcv_nxt;
     bool fin, rst;
     uint8_t *buf; int len, cap, max, rd;
-} tc;
+    int last_win;
+} tcpc_t;
+#define TCP_SLOTS 4
+static tcpc_t conns[TCP_SLOTS];
+static int cur;
+#define tc (conns[cur])
+
+static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq);
+int tcp_use(int slot) { int p = cur; if (slot >= 0 && slot < TCP_SLOTS) cur = slot; return p; }
+int tcp_avail(void) { return tc.len - tc.rd; }
+bool tcp_alive(void) { return tc.state == T_EST && !tc.rst; }
+bool tcp_closed_by_peer(void) { return tc.fin || tc.rst || tc.state != T_EST; }
+void tcp_set_max(int max) { tc.max = max; }
+/* lecture non bloquante : copie n octets seulement s'ils sont tous disponibles */
+bool tcp_take(uint8_t *dst, int n) {
+    if (tc.len - tc.rd < n) return false;
+    if (dst) memcpy(dst, tc.buf + tc.rd, n);
+    tc.rd += n;
+    if (tc.rd == tc.len) tc.rd = tc.len = 0;
+    else if (tc.rd > (1 << 20) && tc.rd > tc.len / 2) {          /* compacte le tampon */
+        memmove(tc.buf, tc.buf + tc.rd, tc.len - tc.rd);
+        tc.len -= tc.rd; tc.rd = 0;
+    }
+    if (tc.last_win < 16384 && tc.max - (tc.len - tc.rd) >= 16384 && tc.state == T_EST)
+        tcp_out(0x10, 0, 0, tc.snd_nxt);                          /* la fenêtre se rouvre : on prévient */
+    return true;
+}
 
 static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq) {
     uint8_t buf[1500];
     tcp_t *t = (tcp_t *)buf;
     int hl = sizeof *t + (flags & 0x02 ? 4 : 0);
-    *t = (tcp_t){ htons(tc.lport), htons(tc.rport), htonl(seq), htonl(tc.rcv_nxt), (hl / 4) << 4, flags, htons(32768), 0, 0 };
+    int freesp = tc.max - (tc.len - tc.rd);
+    if (freesp > 65535) freesp = 65535;
+    if (freesp < 0) freesp = 0;
+    tc.last_win = freesp;
+    *t = (tcp_t){ htons(tc.lport), htons(tc.rport), htonl(seq), htonl(tc.rcv_nxt), (hl / 4) << 4, flags, htons(freesp), 0, 0 };
     if (flags & 0x02) { buf[20] = 2; buf[21] = 4; buf[22] = 1460 >> 8; buf[23] = 1460 & 255; }   /* MSS */
     memcpy(buf + hl, data, len);
     uint8_t pseudo[12];
@@ -350,8 +381,19 @@ static bool tcp_out(uint8_t flags, const void *data, int len, uint32_t seq) {
     return ip_send(tc.rip, 6, buf, hl + len);
 }
 
+static void tcp_in_one(ip_t *ip, tcp_t *t, int len);
 static void tcp_in(ip_t *ip, tcp_t *t, int len) {
-    if (tc.state == T_CLOSED || ip->src != tc.rip || ntohs(t->sport) != tc.rport || ntohs(t->dport) != tc.lport) return;
+    for (int i = 0; i < TCP_SLOTS; i++) {
+        tcpc_t *c = &conns[i];
+        if (c->state == T_CLOSED || ip->src != c->rip || ntohs(t->sport) != c->rport || ntohs(t->dport) != c->lport) continue;
+        int save = cur; cur = i;
+        tcp_in_one(ip, t, len);
+        cur = save;
+        return;
+    }
+}
+static void tcp_in_one(ip_t *ip, tcp_t *t, int len) {
+    (void)ip;
     int hl = (t->off >> 4) * 4;
     uint8_t *data = (uint8_t *)t + hl;
     int dl = len - hl;
@@ -366,7 +408,10 @@ static void tcp_in(ip_t *ip, tcp_t *t, int len) {
     }
     if (t->flags & 0x10) if ((int32_t)(ack - tc.snd_una) > 0) tc.snd_una = ack;
     if (dl > 0) {
-        if (seq == tc.rcv_nxt) {
+        if (seq == tc.rcv_nxt && tc.len + dl > tc.max && tc.rd > 0) {      /* place libérable en tête */
+            memmove(tc.buf, tc.buf + tc.rd, tc.len - tc.rd); tc.len -= tc.rd; tc.rd = 0;
+        }
+        if (seq == tc.rcv_nxt && tc.len + dl <= tc.max) {
             if (tc.len + dl > tc.cap && tc.cap < tc.max) {
                 int nc = tc.cap * 2; while (nc < tc.len + dl) nc *= 2;
                 if (nc > tc.max) nc = tc.max;

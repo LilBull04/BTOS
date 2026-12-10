@@ -60,7 +60,8 @@ static const char *home_html =
     "<li><a href=\"http://frogfind.com\">FrogFind</a> : moteur de recherche conçu pour les navigateurs légers</li>"
     "<li><a href=\"http://68k.news\">68k.news</a> : l'actualité du jour, en version légère</li>"
     "<li><a href=\"http://neverssl.com\">neverssl.com</a> : page de test sans chiffrement</li>"
-    "<li><a href=\"https://www.youtube.com/\">YouTube</a> : affiché par le moteur JavaScript de BTOS (tapez « yt » suivi de mots-clés pour chercher)</li>"
+    "<li><a href=\"btos:distant\">Le vrai YouTube</a> : ouvre l'Écran distant, qui affiche un vrai Chrome lancé sur ton PC</li>"
+    "<li><a href=\"https://www.youtube.com/\">YouTube version BTOS</a> : affiché par le moteur JavaScript de BTOS (tapez « yt » suivi de mots-clés)</li>"
     "<li><a href=\"https://fr.wikipedia.org\">Wikipédia</a> : l'encyclopédie libre (https)</li>"
     "<li><a href=\"https://lite.duckduckgo.com/lite/\">DuckDuckGo Lite</a> : moteur de recherche, version légère (https)</li>"
     "<li><a href=\"https://text.npr.org\">text.npr.org</a> : actualités en version texte (https)</li>"
@@ -854,6 +855,7 @@ static void load(window_t *w, const char *url_in) {
     strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
     if (starts(url, "btos:")) {
         if (!stricmp(url, HOME)) set_html(b, home_html, strlen(home_html));
+        else if (!stricmp(url, "btos:distant")) { app_remote(0); set_html(b, home_html, strlen(home_html)); }
         else error_page(b, "Page inconnue", "Cette page interne de BTOS n'existe pas.", 0);
         strcpy(b->status, "Page interne");
         return;
