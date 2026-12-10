@@ -6,7 +6,7 @@
 #include "js.h"
 #include "jsrun.h"
 
-#define VERSION "0.8 « BTIA »"
+#define VERSION "0.9 « YouTube »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 

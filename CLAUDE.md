@@ -32,7 +32,11 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - JavaScript : js.c (sans dépendance au noyau, testable sur PC avec `tests/js/lancer.sh`). Mémoire en « arène »
   libérée d'un coup ; limites : 8 millions d'étapes, 70 appels imbriqués. Dans le noyau, toujours passer par
   `kjs_run()` (jsrun.c) qui utilise une pile dédiée de 4 Mo.
-- YouTube : browser.c extrait `ytInitialData` / `ytInitialPlayerResponse` et les fait exécuter avec
+- YouTube (v0.9) : si la passerelle du PC répond (10.0.2.2:8090, tools/passerelle-youtube.py, yt-dlp + ffmpeg),
+  youtube.com est demandé en `/api/...` (texte « BTYT1 », champs séparés par des tabulations) et dessiné par la
+  « vue YouTube » de browser.c (`yt_parse`, `yt_render`, `yt_click`). Vidéo : video.c lit le flux BTV1 (TCP n° 3).
+  Exception à « tout de zéro » : yt-dlp et ffmpeg tournent sur le PC, jamais dans le noyau.
+- YouTube sans passerelle : browser.c extrait `ytInitialData` / `ytInitialPlayerResponse` et les fait exécuter avec
   `rootfs/Systeme/youtube.js` (pages de test dans `tests/youtube/`, sortie identique sous Node.js).
 - TCP : plusieurs connexions (emplacements). `tcp_use(n)` choisit la connexion courante ; le navigateur utilise
   l'emplacement 0, l'écran distant le 1. Toujours restaurer l'emplacement précédent.

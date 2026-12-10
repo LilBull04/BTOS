@@ -24,6 +24,8 @@ enum { IMG_WAIT, IMG_OK, IMG_FAIL };
 typedef struct { char url[512]; int state; int nw, nh; uint32_t *px; } img_t;
 #define MAX_IMGS 48
 
+typedef struct ytpage ytpage_t;              /* vue YouTube (voir plus bas) */
+
 typedef struct {
     char url[512], title[128];
     char *html; int html_len;
@@ -42,6 +44,7 @@ typedef struct {
     char js_status[200];
     char status[160];
     video_t *vid; char vsrc[512];         /* lecteur de la balise <video> (un seul par page) */
+    ytpage_t *yt;                          /* page YouTube dessinée par BTOS (sinon nul) */
 } browser_t;
 
 static const font_t *fnt(int f) {
@@ -346,6 +349,13 @@ static int img_register(browser_t *b, const char *src) {
 }
 
 static void layout(browser_t *b, int width) {
+    if (b->yt) {                                    /* la vue YouTube a sa propre mise en page */
+        b->nruns = 0; b->pool_len = 0;
+        for (int i = 0; i < b->nlinks; i++) kfree(b->links[i]);
+        b->nlinks = 0; b->hover_link = -1;
+        b->laid_w = width;
+        return;
+    }
     b->nruns = 0; b->pool_len = 0;
     for (int i = 0; i < b->nlinks; i++) kfree(b->links[i]);
     b->nlinks = 0;
@@ -613,7 +623,9 @@ static char *js_banner(const char *host, const char *html, int len, int *outlen)
     return o;
 }
 
+static void yt_free(browser_t *b);
 static void set_html(browser_t *b, const char *html, int len) {
+    yt_free(b);
     if (b->vid) { video_close(b->vid); b->vid = 0; b->vsrc[0] = 0; }   /* nouvelle page : on arrête la vidéo */
     for (int i = 0; i < b->nimgs; i++) if (b->imgs[i].px) kfree(b->imgs[i].px);
     b->nimgs = 0;
@@ -879,6 +891,377 @@ static char *youtube_page(window_t *w, browser_t *b, const char *html, int len, 
     return out;
 }
 
+/* ================================================================ Vue YouTube
+ * Quand youtube.com passe par la passerelle du PC, celle-ci renvoie des données en texte simple (format « BTYT1 »,
+ * voir tools/passerelle-youtube.py) et le navigateur dessine lui-même une page dans le style de YouTube :
+ * barre de recherche, catégories, grille de miniatures, page vidéo avec lecteur, description et suggestions. */
+#define YT_MAX 24
+#define YT_HDR 58
+static void draw_img(surface_t *s, img_t *im, int x, int y, int w, int h, bool hover);
+typedef struct { char id[16], title[200], chan[80], views[40], dur[16]; int img; } ytcard_t;
+enum { H_CARD, H_CHIP, H_QUAL, H_PLAYER, H_LOGO, H_SEARCH };
+typedef struct { rect_t r; int kind, arg; } ythit_t;
+struct ytpage {
+    bool watch;
+    char query[120];
+    ytcard_t cards[YT_MAX]; int ncards;
+    char vid[16], title[200], chan[80], views[40], date[20], qual[16];
+    char *desc; int desc_len;
+    ythit_t hits[64]; int nhits;
+};
+
+static const uint32_t YT_TXT = RGB(15, 15, 15), YT_GRIS = RGB(96, 96, 96), YT_PUCE = RGB(242, 242, 242), YT_ROUGE = RGB(255, 0, 0);
+static const char *yt_cats[] = { "Tout", "Musique", "Jeux vidéo", "Actualités", "Sport", "Science", "Humour", "Cuisine" };
+#define YT_NCATS 8
+static const char *yt_quals[] = { "basse", "moyenne", "haute" };
+
+static void yt_free(browser_t *b) {
+    if (!b->yt) return;
+    if (b->yt->desc) kfree(b->yt->desc);
+    kfree(b->yt);
+    b->yt = 0;
+}
+
+/* copie le champ n° i (séparés par des tabulations) de la ligne [l, e) */
+static void yt_field(const char *l, const char *e, int i, char *out, int max) {
+    while (i > 0 && l < e) { if (*l++ == '\t') i--; }
+    int n = 0;
+    while (l < e && *l != '\t' && n < max - 1) out[n++] = *l++;
+    while (n > 0 && ((uint8_t)out[n - 1] & 0xC0) == 0x80 && l < e && *l != '\t') n--;   /* pas de caractère UTF-8 coupé */
+    if (n > 0 && ((uint8_t)out[n - 1] & 0xC0) == 0xC0 && l < e && *l != '\t') n--;
+    out[n] = 0;
+}
+
+static int yt_num(const char *l, const char *e, int i) {
+    char t[16]; yt_field(l, e, i, t, sizeof t);
+    int v = 0; for (char *c = t; *c >= '0' && *c <= '9'; c++) v = v * 10 + *c - '0';
+    return v;
+}
+
+static void yt_parse(browser_t *b, const char *d, int len) {
+    yt_free(b);
+    ytpage_t *y = kcalloc(sizeof *y);
+    b->yt = y;
+    int dcap = len + 1;
+    y->desc = kmalloc(dcap); y->desc[0] = 0;
+    const char *p = d, *end = d + len;
+    while (p < end) {
+        const char *e = p; while (e < end && *e != '\n') e++;
+        if (e - p >= 2 && p[1] == '\t') {
+            char k = p[0];
+            if (k == 'T') { yt_field(p, e, 1, b->title, sizeof b->title); }
+            else if (k == 'Q') { yt_field(p, e, 1, y->query, sizeof y->query); }
+            else if (k == 'V' && y->ncards < YT_MAX) {
+                ytcard_t *c = &y->cards[y->ncards++];
+                yt_field(p, e, 1, c->id, sizeof c->id);
+                yt_field(p, e, 2, c->title, sizeof c->title);
+                yt_field(p, e, 3, c->chan, sizeof c->chan);
+                yt_field(p, e, 4, c->views, sizeof c->views);
+                yt_field(p, e, 5, c->dur, sizeof c->dur);
+                char u[128]; snprintf(u, sizeof u, "http://10.0.2.2:8090/thumb?v=%s", c->id);
+                c->img = img_register(b, u);
+            } else if (k == 'P') {
+                char src[400]; yt_field(p, e, 1, src, sizeof src);
+                if (b->vid) video_close(b->vid);
+                b->vid = video_open(src, yt_num(p, e, 4));
+                strncpy(b->vsrc, src, sizeof b->vsrc);
+                y->watch = true;
+            } else if (k == 'I') {
+                yt_field(p, e, 1, y->vid, sizeof y->vid);
+                yt_field(p, e, 2, y->title, sizeof y->title);
+                yt_field(p, e, 3, y->chan, sizeof y->chan);
+                yt_field(p, e, 4, y->views, sizeof y->views);
+                yt_field(p, e, 5, y->date, sizeof y->date);
+                yt_field(p, e, 6, y->qual, sizeof y->qual);
+                y->watch = true;
+            } else if (k == 'D' && y->desc_len + (e - p) + 2 < dcap) {
+                memcpy(y->desc + y->desc_len, p + 2, e - p - 2);
+                y->desc_len += e - p - 2;
+                y->desc[y->desc_len++] = '\n';
+                y->desc[y->desc_len] = 0;
+            }
+        }
+        p = e + 1;
+    }
+    b->laid_w = 0;
+    b->scroll = 0;
+}
+
+/* écrit un texte sur au plus maxl lignes de largeur maxw (« ... » si ça déborde) ; s peut être nul.
+ * Renvoie le nombre de lignes utilisées. */
+static int yt_wrap(surface_t *s, const font_t *f, int x, int y, int maxw, int lh, const char *t, uint32_t col, int maxl) {
+    char line[260];
+    int lines = 0;
+    const char *p = t;
+    while (*p && lines < maxl) {
+        while (*p == ' ') p++;
+        if (*p == '\n') { p++; lines++; continue; }
+        int n = 0, last_sp = -1;
+        const char *q = p, *cut = p;
+        while (*q && *q != '\n' && n < (int)sizeof line - 8) {
+            const char *c0 = q;
+            utf8_next(&q);
+            int k = q - c0;
+            memcpy(line + n, c0, k); line[n + k] = 0;
+            if (text_width(f, line) > maxw) break;
+            n += k;
+            if (*c0 == ' ') { last_sp = n - 1; cut = q; }
+        }
+        bool more = *q && *q != '\n';
+        if (more && last_sp > 0 && lines < maxl - 1) { n = last_sp; q = cut; }
+        if (more && lines == maxl - 1) {                   /* dernière ligne : on coupe avec « … » */
+            while (n > 0) {
+                line[n] = 0;
+                char tmp[270]; snprintf(tmp, sizeof tmp, "%s...", line);   /* la police n'a pas le caractère « … » */
+                if (text_width(f, tmp) <= maxw) { strcpy(line, tmp); n = strlen(line); break; }
+                do n--; while (n > 0 && ((uint8_t)line[n] & 0xC0) == 0x80);
+            }
+        }
+        line[n] = 0;
+        if (s) draw_text(s, f, x, y + lines * lh, line, col);
+        lines++;
+        p = q;
+        if (*p == '\n') p++;
+    }
+    return lines;
+}
+
+static uint32_t yt_avatar_color(const char *name) {
+    static const uint32_t pal[] = { RGB(239, 108, 0), RGB(0, 137, 123), RGB(94, 53, 177), RGB(216, 27, 96),
+                                    RGB(30, 136, 229), RGB(67, 160, 71), RGB(109, 76, 65), RGB(84, 110, 122) };
+    uint32_t h = 0; for (const char *c = name; *c; c++) h = h * 31 + (uint8_t)*c;
+    return pal[h % 8];
+}
+
+static void yt_avatar(surface_t *s, int cx, int cy, int r, const char *name) {
+    fill_circle(s, cx, cy, r, yt_avatar_color(name));
+    char ini[8] = "?"; const char *p = name;
+    if (*p) { const char *q = p; utf8_next(&q); int k = q - p; memcpy(ini, p, k); ini[k] = 0; if (ini[0] >= 'a' && ini[0] <= 'z') ini[0] -= 32; }
+    draw_text(s, font_bold, cx - text_width(font_bold, ini) / 2, cy - font_bold->height / 2, ini, RGB(255, 255, 255));
+}
+
+static void yt_hit(ytpage_t *y, int x, int yy, int w, int h, int kind, int arg) {
+    if (y->nhits < 64) y->hits[y->nhits++] = (ythit_t){ { x, yy, w, h }, kind, arg };
+}
+
+/* petite pastille arrondie (catégories, qualités) ; renvoie sa largeur */
+static int yt_chip(surface_t *s, int x, int y, const char *t, bool on) {
+    int w = text_width(font_ui, t) + 24;
+    if (s) {
+        fill_round(s, x, y, w, 32, 8, on ? YT_TXT : YT_PUCE);
+        draw_text(s, font_ui, x + 12, y + (32 - font_ui->height) / 2, t, on ? RGB(255, 255, 255) : YT_TXT);
+    }
+    return w;
+}
+
+/* carte « grille » : miniature 16:9, durée, avatar, titre sur 2 lignes, chaîne, vues ; renvoie la hauteur */
+static int yt_card_grid(browser_t *b, surface_t *s, ytcard_t *c, int x, int y, int cw) {
+    int th = cw * 9 / 16;
+    if (s) {
+        if (c->img >= 0) draw_img(s, &b->imgs[c->img], x, y, cw, th, false);
+        else fill_round(s, x, y, cw, th, 10, YT_PUCE);
+        if (c->dur[0]) {
+            int dw = text_width(font_ui, c->dur) + 10;
+            fill_round(s, x + cw - dw - 8, y + th - 26, dw, 20, 4, RGBA(0, 0, 0, 200));
+            draw_text(s, font_ui, x + cw - dw - 3, y + th - 26 + (20 - font_ui->height) / 2, c->dur, RGB(255, 255, 255));
+        }
+        yt_avatar(s, x + 18, y + th + 12 + 18, 18, c->chan);
+    }
+    int tx = x + 48, tw = cw - 52, ty = y + th + 12;
+    int nl = yt_wrap(s, font_bold, tx, ty, tw, 21, c->title, YT_TXT, 2);
+    ty += nl * 21 + 4;
+    if (s) {
+        yt_wrap(s, font_ui, tx, ty, tw, 19, c->chan, YT_GRIS, 1);
+        yt_wrap(s, font_ui, tx, ty + 19, tw, 19, c->views, YT_GRIS, 1);
+    }
+    return th + 12 + 2 * 21 + 4 + 38 + 8;
+}
+
+/* carte « liste » (suggestions) : petite miniature à gauche ; renvoie la hauteur */
+static int yt_card_row(browser_t *b, surface_t *s, ytcard_t *c, int x, int y, int w) {
+    int tw = 168, th = 94;
+    if (s) {
+        if (c->img >= 0) draw_img(s, &b->imgs[c->img], x, y, tw, th, false);
+        else fill_round(s, x, y, tw, th, 8, YT_PUCE);
+        if (c->dur[0]) {
+            int dw = text_width(font_ui, c->dur) + 10;
+            fill_round(s, x + tw - dw - 4, y + th - 24, dw, 20, 4, RGBA(0, 0, 0, 200));
+            draw_text(s, font_ui, x + tw - dw + 1, y + th - 24 + (20 - font_ui->height) / 2, c->dur, RGB(255, 255, 255));
+        }
+    }
+    int tx = x + tw + 10, ww = w - tw - 10;
+    int nl = yt_wrap(s, font_bold, tx, y, ww, 20, c->title, YT_TXT, 2);
+    if (s) {
+        yt_wrap(s, font_ui, tx, y + nl * 20 + 4, ww, 18, c->chan, YT_GRIS, 1);
+        yt_wrap(s, font_ui, tx, y + nl * 20 + 22, ww, 18, c->views, YT_GRIS, 1);
+    }
+    return th + 10;
+}
+
+/* met en page (s nul) ou dessine la vue YouTube dans la zone pr ; met à jour b->doc_h et les zones cliquables */
+static void yt_render(browser_t *b, surface_t *s, rect_t pr) {
+    ytpage_t *y = b->yt;
+    y->nhits = 0;
+    int w = pr.w;
+    surface_t cs;                                       /* contenu, sous l'en-tête, décalé par le défilement */
+    if (s) { cs = *s; set_clip(&cs, (rect_t){ pr.x, pr.y + YT_HDR, pr.w, pr.h - YT_HDR - 4 }); }
+    surface_t *c = s ? &cs : 0;
+    int ox = pr.x, oy = pr.y + YT_HDR - b->scroll;      /* origine du contenu à l'écran */
+    int cy = 12;                                        /* position courante dans le contenu */
+
+    if (!y->watch) {
+        /* catégories */
+        int x = 16;
+        for (int i = 0; i < YT_NCATS; i++) {
+            bool on = i == 0 ? !y->query[0] : !stricmp(y->query, yt_cats[i]);
+            int cw = text_width(font_ui, yt_cats[i]) + 24;
+            if (x + cw > w - 16) break;
+            yt_chip(c, ox + x, oy + cy, yt_cats[i], on);
+            yt_hit(y, x, cy, cw, 32, H_CHIP, i);
+            x += cw + 10;
+        }
+        cy += 32 + 18;
+        if (y->query[0] && stricmp(y->query, "tendances")) {
+            bool cat = false;
+            for (int i = 1; i < YT_NCATS; i++) if (!stricmp(y->query, yt_cats[i])) cat = true;
+            if (!cat) {
+                char t[160]; snprintf(t, sizeof t, "Résultats pour « %s »", y->query);
+                if (c) draw_text(c, font_h2, ox + 16, oy + cy, t, YT_TXT);
+                cy += font_h2->height + 14;
+            }
+        }
+        /* grille */
+        int cols = (w - 32 + 16) / (250 + 16);
+        if (cols < 1) cols = 1;
+        if (cols > 4) cols = 4;
+        int cw = (w - 32 - (cols - 1) * 16) / cols;
+        for (int i = 0; i < y->ncards; i += cols) {
+            int rowh = 0;
+            for (int k = 0; k < cols && i + k < y->ncards; k++) {
+                int x0 = 16 + k * (cw + 16);
+                int h = yt_card_grid(b, c, &y->cards[i + k], ox + x0, oy + cy, cw);
+                yt_hit(y, x0, cy, cw, h, H_CARD, i + k);
+                if (h > rowh) rowh = h;
+            }
+            cy += rowh + 8;
+        }
+        if (!y->ncards) { if (c) draw_text(c, font_ui, ox + 16, oy + cy, "Aucune vidéo trouvée.", YT_GRIS); cy += 30; }
+    } else {
+        bool wide = w >= 880;
+        int side = wide ? 340 : 0;
+        int mw = w - 32 - (wide ? side + 20 : 0);
+        int ph = mw * 9 / 16 + 34;
+        if (ph > 560) { ph = 560; mw = (ph - 34) * 16 / 9; }
+        if (c) video_draw(b->vid, c, ox + 16, oy + cy, mw, ph);
+        yt_hit(y, 16, cy, mw, ph, H_PLAYER, 0);
+        int my = cy + ph + 14;
+        my += yt_wrap(c, font_h2, ox + 16, oy + my, mw, font_h2->height + 4, y->title, YT_TXT, 2) * (font_h2->height + 4) + 10;
+        /* chaîne + qualités */
+        if (c) {
+            yt_avatar(c, ox + 16 + 20, oy + my + 20, 20, y->chan);
+            yt_wrap(c, font_bold, ox + 16 + 50, oy + my + 10, mw / 2, 20, y->chan, YT_TXT, 1);
+        }
+        int qx = 16 + mw;
+        for (int i = 2; i >= 0; i--) {
+            int qw = text_width(font_ui, yt_quals[i]) + 24;
+            qx -= qw;
+            yt_chip(c, ox + qx, oy + my + 4, yt_quals[i], !stricmp(y->qual, yt_quals[i]));
+            yt_hit(y, qx, my + 4, qw, 32, H_QUAL, i);
+            qx -= 8;
+        }
+        if (c) draw_text(c, font_ui, ox + qx - text_width(font_ui, "Qualité") - 4, oy + my + 4 + (32 - font_ui->height) / 2, "Qualité", YT_GRIS);
+        my += 40 + 12;
+        /* description */
+        char head[100]; snprintf(head, sizeof head, "%s%s%s", y->views, y->views[0] && y->date[0] ? "  ·  " : "", y->date);
+        int dl = yt_wrap(0, font_ui, 0, 0, mw - 24, 20, y->desc, YT_TXT, 14);
+        int dh = 12 + 22 + dl * 20 + 12;
+        if (c) {
+            fill_round(c, ox + 16, oy + my, mw, dh, 12, YT_PUCE);
+            draw_text(c, font_bold, ox + 28, oy + my + 12, head, YT_TXT);
+            yt_wrap(c, font_ui, ox + 28, oy + my + 12 + 22, mw - 24, 20, y->desc, YT_TXT, 14);
+        }
+        my += dh + 20;
+        /* suggestions */
+        int sx = wide ? 16 + mw + 20 : 16, sy = wide ? cy : my, sw = wide ? side : w - 32;
+        if (y->ncards) {
+            if (!wide) { if (c) draw_text(c, font_h2, ox + sx, oy + sy, "À suivre", YT_TXT); sy += font_h2->height + 12; }
+            for (int i = 0; i < y->ncards; i++) {
+                int h = yt_card_row(b, c, &y->cards[i], ox + sx, oy + sy, sw);
+                yt_hit(y, sx, sy, sw, h, H_CARD, i);
+                sy += h;
+            }
+        }
+        cy = my > sy ? my : sy;
+    }
+    b->doc_h = YT_HDR + cy + 20;
+
+    /* en-tête fixe : logo, barre de recherche */
+    if (s) {
+        surface_t hs = *s; set_clip(&hs, (rect_t){ pr.x, pr.y, pr.w, YT_HDR });
+        fill_round(&hs, pr.x, pr.y, pr.w, YT_HDR + 12, 12, RGB(255, 255, 255));
+        fill_rect(&hs, pr.x, pr.y + YT_HDR - 1, pr.w, 1, RGBA(0, 0, 0, 25));
+        int lx = pr.x + 18, ly = pr.y + 18;
+        fill_round(&hs, lx, ly, 30, 21, 6, YT_ROUGE);
+        for (int k = 0; k < 9; k++) fill_rect(&hs, lx + 12 + k, ly + 5 + k / 2, 1, 11 - (k / 2) * 2, RGB(255, 255, 255));
+        draw_text(&hs, font_bold, lx + 36, ly + (21 - font_bold->height) / 2, "YouTube", YT_TXT);
+        int sw2 = pr.w - 260; if (sw2 > 540) sw2 = 540; if (sw2 < 160) sw2 = 160;
+        int sx = pr.x + (pr.w - sw2) / 2 + 40; if (sx < pr.x + 150) sx = pr.x + 150;
+        int sy = pr.y + 11;
+        fill_round(&hs, sx, sy, sw2, 36, 18, RGB(204, 204, 204));
+        fill_round(&hs, sx + 1, sy + 1, sw2 - 2, 34, 17, RGB(255, 255, 255));
+        fill_round(&hs, sx + sw2 - 64, sy + 1, 63, 34, 17, RGB(248, 248, 248));
+        fill_rect(&hs, sx + sw2 - 64, sy + 1, 1, 34, RGB(220, 220, 220));
+        int mx = sx + sw2 - 36, my2 = sy + 16;              /* loupe */
+        stroke_round(&hs, mx - 7, my2 - 7, 13, 13, 6, YT_TXT); stroke_round(&hs, mx - 6, my2 - 6, 11, 11, 5, YT_TXT);
+        draw_line(&hs, mx + 4, my2 + 4, mx + 9, my2 + 9, YT_TXT); draw_line(&hs, mx + 5, my2 + 4, mx + 10, my2 + 9, YT_TXT);
+        const char *q = y->query[0] && !y->watch ? y->query : "Rechercher";
+        surface_t ts = hs; set_clip(&ts, (rect_t){ sx + 16, sy, sw2 - 90, 36 });
+        draw_text(&ts, font_ui, sx + 18, sy + (36 - font_ui->height) / 2, q, y->query[0] && !y->watch ? YT_TXT : RGB(130, 130, 130));
+    }
+    {   /* zones cliquables de l'en-tête : coordonnées négatives = fixes (non défilées) */
+        int sw2 = w - 260; if (sw2 > 540) sw2 = 540; if (sw2 < 160) sw2 = 160;
+        int sx = (w - sw2) / 2 + 40; if (sx < 150) sx = 150;
+        yt_hit(y, 10, -YT_HDR, 130, YT_HDR, H_LOGO, 0);
+        yt_hit(y, sx, -YT_HDR, sw2, YT_HDR, H_SEARCH, 0);
+    }
+}
+
+static void navigate(window_t *w, const char *input, bool push);
+
+/* clic dans la vue YouTube (x, y relatifs à la zone client) ; vrai si traité */
+static bool yt_click(window_t *w, browser_t *b, rect_t pr, int x, int y) {
+    ytpage_t *yp = b->yt;
+    if (x < pr.x || x >= pr.x + pr.w || y < pr.y || y >= pr.y + pr.h) return false;
+    int rx = x - pr.x;
+    bool in_hdr = y < pr.y + YT_HDR;
+    int ry = in_hdr ? y - pr.y - YT_HDR : y - pr.y - YT_HDR + b->scroll;
+    for (int i = 0; i < yp->nhits; i++) {
+        ythit_t *h = &yp->hits[i];
+        if ((h->r.y < 0) != in_hdr) continue;
+        if (rx < h->r.x || rx >= h->r.x + h->r.w || ry < h->r.y || ry >= h->r.y + h->r.h) continue;
+        char u[512];
+        switch (h->kind) {
+        case H_PLAYER: video_click(b->vid, rx - h->r.x, ry - h->r.y, h->r.w, h->r.h); return true;
+        case H_CARD: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s", yp->cards[h->arg].id); navigate(w, u, true); return true;
+        case H_LOGO: navigate(w, "https://www.youtube.com/", true); return true;
+        case H_QUAL: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s&q=%s", yp->vid, yt_quals[h->arg]); navigate(w, u, false); return true;
+        case H_CHIP:
+            if (!h->arg) navigate(w, "https://www.youtube.com/", true);
+            else {
+                char q[64]; url_encode(yt_cats[h->arg], q, sizeof q);
+                snprintf(u, sizeof u, "https://www.youtube.com/results?search_query=%s", q);
+                navigate(w, u, true);
+            }
+            return true;
+        case H_SEARCH:                                  /* la recherche se tape dans la barre d'adresse */
+            b->addr_focus = true; b->addr_fresh = false; b->addr[0] = 0; b->addr_len = 0;
+            strcpy(b->status, "Tapez votre recherche YouTube puis Entrée");
+            return true;
+        }
+    }
+    return true;
+}
+
 /* Passerelle YouTube du PC (tools/passerelle-youtube.py, joignable en 10.0.2.2:8090) : yt-dlp y prépare les pages
  * et les vidéos. Le résultat est mémorisé 20 secondes pour ne pas la sonder à chaque page. */
 #define GW_HOST "10.0.2.2"
@@ -927,6 +1310,7 @@ static void load(window_t *w, const char *url_in) {
             if (gateway_ok()) {                     /* vrai YouTube (vidéo comprise) via yt-dlp sur le PC */
                 if (!stricmp(host, "youtu.be") && path[1]) { char id[64]; strncpy(id, path + 1, sizeof id); id[11] = 0; snprintf(path, sizeof path, "/watch?v=%s", id); }
                 strcpy(host, GW_HOST); port = GW_PORT; https = false; via_gw = true;
+                { char ap[400]; snprintf(ap, sizeof ap, "/api%s", path[0] == '/' ? path : "/"); strcpy(path, ap); }
                 snprintf(b->status, sizeof b->status, "YouTube : le PC prépare la page (yt-dlp)...");
                 wm_dirty(); wm_pump();
                 if (!wm_alive(w)) return;
@@ -953,6 +1337,15 @@ static void load(window_t *w, const char *url_in) {
             continue;
         }
         uint32_t ms = (ticks - t0) * 10;
+        if (via_gw && r.status == 200 && r.len >= 6 && !memcmp(r.body, "BTYT1\n", 6)) {   /* vue YouTube */
+            set_html(b, "", 0);
+            yt_parse(b, (char *)r.body, r.len);
+            kfree(r.body);
+            snprintf(b->status, sizeof b->status, "YouTube via la passerelle du PC (yt-dlp) - %u ms", ms);
+            strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
+            via_gw = false; yt_no_gw = false;
+            break;
+        }
         if (starts(r.ctype, "text/plain")) {
             char *h = kmalloc(r.len + 32);
             int n = snprintf(h, 32, "<pre>");
@@ -1190,11 +1583,13 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     rect_t pr = page_rect(c); pr.x += c.x; pr.y += c.y;
     fill_round(s, pr.x, pr.y, pr.w, pr.h, 12, RGBA(255, 255, 255, 228));
     if (b->laid_w != pr.w) layout(b, pr.w);
+    if (b->yt) yt_render(b, 0, pr);
     int max_scroll = b->doc_h - pr.h; if (max_scroll < 0) max_scroll = 0;
     if (b->scroll > max_scroll) b->scroll = max_scroll;
     if (b->scroll < 0) b->scroll = 0;
     surface_t pc = *s; set_clip(&pc, (rect_t){ pr.x, pr.y + 2, pr.w, pr.h - 4 });
-    for (int i = 0; i < b->nruns; i++) {
+    if (b->yt) yt_render(b, s, pr);
+    for (int i = 0; i < (b->yt ? 0 : b->nruns); i++) {
         run_t *rn = &b->runs[i];
         int y = pr.y + rn->y - b->scroll;
         if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO) ? rn->h : 40) < pr.y) continue;
@@ -1267,6 +1662,7 @@ static void browser_mouse(window_t *w, int ev, int x, int y) {
     if (in_r(addr_rect(c), x, y)) { b->addr_focus = true; b->addr_fresh = true; return; }
     b->addr_focus = false;
     rect_t pr = page_rect(c);
+    if (b->yt && yt_click(w, b, pr, x, y)) return;
     for (int i = 0; i < b->nruns; i++) {               /* clic sur le lecteur vidéo */
         run_t *rn = &b->runs[i];
         if (rn->font != F_VIDEO) continue;
@@ -1324,6 +1720,7 @@ static void browser_key(window_t *w, int k) {
 static void browser_close(window_t *w) {
     browser_t *b = w->data;
     if (b && b->vid) { video_close(b->vid); b->vid = 0; }
+    if (b) yt_free(b);
 }
 
 window_t *app_browser(const char *url) {
