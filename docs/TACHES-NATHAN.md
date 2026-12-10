@@ -49,7 +49,7 @@ Contraintes :
 ## État de la branche `feat/youtube-video` (testé dans QEMU avec la fausse vidéo)
 
 Recherche, miniatures, page vidéo, lecture à ~15 i/s, pause, déplacement dans la barre : tout marche, **sans le son**
-tant que ton pilote n'est pas là (capture : `docs/captures/youtube-lecteur.png`). Dès que `son.c` est fusionné,
+tant que ton pilote n'est pas là (captures : `docs/captures/youtube-lecteur.png`, et `docs/captures/youtube-vrai.png` avec une vraie vidéo YouTube via yt-dlp). Dès que `son.c` est fusionné,
 le lecteur demande le son à la passerelle tout seul.
 
 ## À savoir : petits changements dans `net.c` (ton module)
