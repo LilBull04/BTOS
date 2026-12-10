@@ -56,19 +56,31 @@ rect_t wm_client(window_t *w) {
 /* Composition originale : dégradé nocturne + halos de lumière colorés « réfractés ». */
 typedef struct { int x, y, r; int cr, cg, cb; } blob_t;
 
+/* thèmes de fond d'écran : couleurs des 5 halos + dégradé (haut, bas) */
+static const char *theme_names[] = { "violet", "ocean", "foret", "coucher", "nuit", 0 };
+static const uint8_t themes[5][7][3] = {
+    { {90,60,255}, {255,90,190}, {40,200,255}, {140,80,255}, {255,170,90}, {12,16,48}, {30,14,70} },
+    { {40,120,255}, {40,220,230}, {60,170,255}, {20,90,200}, {120,240,220}, {8,20,48}, {10,40,70} },
+    { {60,200,120}, {180,230,90}, {40,160,140}, {90,220,170}, {230,220,120}, {8,28,20}, {16,48,30} },
+    { {255,120,60}, {255,80,140}, {255,190,90}, {200,70,160}, {255,220,140}, {40,14,30}, {70,24,40} },
+    { {60,70,140}, {110,60,160}, {40,90,140}, {80,80,120}, {140,110,180}, {6,8,16}, {12,12,24} },
+};
+static int theme;
+
 static void make_wallpaper(void) {
     int W = screen.w, H = screen.h;
-    wall = surface_new(W, H);
+    if (!wall) wall = surface_new(W, H);
+    const uint8_t (*T)[3] = themes[theme];
     const blob_t blobs[] = {
-        { W * 18 / 100, H * 30 / 100, W * 45 / 100,  90,  60, 255 },
-        { W * 80 / 100, H * 22 / 100, W * 40 / 100, 255,  90, 190 },
-        { W * 62 / 100, H * 85 / 100, W * 50 / 100,  40, 200, 255 },
-        { W * 35 / 100, H * 95 / 100, W * 30 / 100, 140,  80, 255 },
-        { W * 95 / 100, H * 70 / 100, W * 25 / 100, 255, 170,  90 },
+        { W * 18 / 100, H * 30 / 100, W * 45 / 100, T[0][0], T[0][1], T[0][2] },
+        { W * 80 / 100, H * 22 / 100, W * 40 / 100, T[1][0], T[1][1], T[1][2] },
+        { W * 62 / 100, H * 85 / 100, W * 50 / 100, T[2][0], T[2][1], T[2][2] },
+        { W * 35 / 100, H * 95 / 100, W * 30 / 100, T[3][0], T[3][1], T[3][2] },
+        { W * 95 / 100, H * 70 / 100, W * 25 / 100, T[4][0], T[4][1], T[4][2] },
     };
     for (int y = 0; y < H; y++) {
         int t = y * 255 / H;
-        int br = 12 + (30 - 12) * t / 255, bg = 16 + (14 - 16) * t / 255, bb = 48 + (70 - 48) * t / 255;
+        int br = T[5][0] + (T[6][0] - T[5][0]) * t / 255, bg = T[5][1] + (T[6][1] - T[5][1]) * t / 255, bb = T[5][2] + (T[6][2] - T[5][2]) * t / 255;
         for (int x = 0; x < W; x++) {
             int r = br, g = bg, b = bb;
             for (unsigned i = 0; i < sizeof blobs / sizeof *blobs; i++) {
@@ -90,7 +102,7 @@ static void make_wallpaper(void) {
             wall->px[y * W + x] = RGB(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
         }
     }
-    wall_blur = surface_new(W, H);
+    if (!wall_blur) wall_blur = surface_new(W, H);
     memcpy(wall_blur->px, wall->px, W * H * 4);
     blur(wall_blur, 22, 3);
 }
@@ -328,7 +340,7 @@ static const launcher_t desk_items[] = {
     { "Fichiers", ICON_FILES, "app:files" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
     { "Chrome distant", ICON_REMOTE, "app:remote" },
-    { "Assistant IA", ICON_AI, "app:ai" },
+    { "BTIA", ICON_AI, "app:ai" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" },
@@ -337,14 +349,14 @@ static const launcher_t desk_items[] = {
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
-    { "Assistant IA", ICON_AI, "app:ai" },
+    { "BTIA", ICON_AI, "app:ai" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
 #define NPIN 6
 static const launcher_t menu_items[] = {
-    { "Assistant IA (local)", ICON_AI, "app:ai" },
+    { "BTIA (IA locale)", ICON_AI, "app:ai" },
     { "Navigateur web", ICON_BROWSER, "app:browser" },
     { "Écran distant (vrai YouTube)", ICON_REMOTE, "app:remote" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
@@ -785,4 +797,79 @@ void wm_message_box(const char *title, const char *text) {
     while (!m.done && wm_alive(win)) wm_pump();
     if (wm_alive(win)) wm_close(win);
     win->data = 0;
+}
+
+
+/* ======================================================= services pour BTIA (l'assistant IA) */
+bool wm_set_theme(const char *name) {
+    for (int i = 0; theme_names[i]; i++)
+        if (!stricmp(name, theme_names[i])) { theme = i; make_wallpaper(); dirty = true; return true; }
+    return false;
+}
+const char *wm_theme_list(void) { return "violet, ocean, foret, coucher, nuit"; }
+
+int wm_list_windows(char *out, int max) {
+    int k = 0, n = 0;
+    out[0] = 0;
+    for (window_t *t = windows; t && k < max - 80; t = t->next) {
+        if (t->closed) continue;
+        k += snprintf(out + k, max - k, "%s- %s%s\n", "", t->title, t == focused ? " (au premier plan)" : t->minimized ? " (réduite)" : "");
+        n++;
+    }
+    if (!n) snprintf(out, max, "(aucune fenêtre ouverte)\n");
+    return n;
+}
+
+bool wm_close_title(const char *title) {
+    for (window_t *t = windows; t; t = t->next)
+        if (!t->closed && (!stricmp(t->title, title) || strstr(t->title, title))) { wm_close(t); return true; }
+    return false;
+}
+
+/* boîte de dialogue Oui / Non (bloquante) */
+typedef struct { const char *text; int answer; int hover; } confirm_t;
+static rect_t conf_btn(window_t *w, int i) { rect_t c = wm_client(w); return (rect_t){ c.w - 220 + i * 110, c.h - 48, 100, 36 }; }
+static void conf_paint(window_t *w, surface_t *s, rect_t c) {
+    confirm_t *m = w->data;
+    fill_round(s, c.x, c.y, c.w, c.h, 10, RGBA(255, 255, 255, 160));
+    draw_icon(s, ICON_AI, c.x + 18, c.y + 18, 36);
+    int y = c.y + 20; char line[200]; int n = 0;
+    for (const char *p = m->text;; p++) {
+        if (*p == '\n' || !*p || n == 199) {
+            line[n] = 0; draw_text(s, font_ui, c.x + 70, y, line, RGB(20, 24, 40)); y += font_ui->height + 4; n = 0;
+            if (!*p) break;
+            if (*p != '\n') line[n++] = *p;
+        } else line[n++] = *p;
+    }
+    for (int i = 0; i < 2; i++) {
+        rect_t b = conf_btn(w, i); b.x += c.x; b.y += c.y;
+        fill_round(s, b.x, b.y, b.w, b.h, 10, i ? RGB(232, 72, 85) : RGBA(255, 255, 255, 220));
+        draw_text_center(s, font_bold, b, i ? "Oui" : "Non", i ? RGB(255, 255, 255) : RGB(20, 24, 40));
+    }
+}
+static void conf_mouse(window_t *w, int ev, int x, int y) {
+    confirm_t *m = w->data;
+    if (ev != EV_UP) return;
+    for (int i = 0; i < 2; i++) if (in(conf_btn(w, i), x, y)) m->answer = i;
+}
+static void conf_key(window_t *w, int k) { confirm_t *m = w->data; if (k == 27) m->answer = 0; if (k == '\n') m->answer = 1; }
+
+bool wm_confirm(const char *title, const char *text) {
+    confirm_t m = { text, -1, -1 };
+    int lines = 1, maxw = 0;
+    char tmp[200]; int n = 0;
+    for (const char *p = text;; p++) {
+        if (*p == '\n' || !*p || n == 199) { tmp[n] = 0; int cw = text_width(font_ui, tmp); if (cw > maxw) maxw = cw; n = 0; if (*p == '\n') lines++; if (!*p) break; }
+        else tmp[n++] = *p;
+    }
+    int w = maxw + 120; if (w < 380) w = 380;
+    int h = TITLE_H + 8 + 30 + lines * (font_ui->height + 4) + 60;
+    window_t *win = wm_open(title, ICON_AI, w, h);
+    win->x = (screen.w - w) / 2; win->y = (screen.h - h) / 2 - 40;
+    win->dialog = true; win->resizable = false;
+    win->data = &m; win->paint = conf_paint; win->mouse = conf_mouse; win->key = conf_key;
+    while (m.answer < 0 && wm_alive(win)) wm_pump();
+    if (wm_alive(win)) wm_close(win);
+    win->data = 0;
+    return m.answer == 1;
 }

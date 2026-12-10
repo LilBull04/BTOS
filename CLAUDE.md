@@ -12,7 +12,7 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   texte sombre sur verre clair, accent bleu `RGB(80,120,255)`. Rester cohérent avec `wm.c`.
 - Langue : interface, messages et commentaires **en français**.
 
-## Architecture (v0.7)
+## Architecture (v0.8)
 - x86 32 bits, mode protégé, pas encore de pagination ni de multitâche (tout en anneau 0).
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
@@ -35,6 +35,8 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   l'emplacement 0, l'écran distant le 1. Toujours restaurer l'emplacement précédent.
 - Écran distant : vnc.c (RFB 3.8, encodages Raw + CopyRect), lu à chaque tour de boucle via `wm_add_idle`.
   Toujours indiquer à l'écran que le rendu est fait par l'ordinateur distant.
+- BTIA (IA) : ai.c parle à Ollama, avec appels d'outils (liste `TOOLS`, exécution dans `tool_exec`). Toute action
+  destructrice passe par `wm_confirm()`. Ajouter un outil = une entrée dans `TOOLS` + un cas dans `tool_exec`.
 - IA : ai.c parle à Ollama (http://10.0.2.2:11434, API /api/chat en flux NDJSON), connexion TCP n°2.
   Test sans modèle : `python3 tests/ia/faux-ollama.py` sur le PC, puis `make run`.
 - Images : jpeg.c (baseline uniquement) ; le navigateur charge les <img> après le texte.

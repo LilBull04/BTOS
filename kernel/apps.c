@@ -6,7 +6,7 @@
 #include "js.h"
 #include "jsrun.h"
 
-#define VERSION "0.7 « Esprit »"
+#define VERSION "0.8 « BTIA »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -671,3 +671,34 @@ void open_path(const char *path, window_t *console) {
     if (ends_with(path, ".exe")) { pe_run(path, console); return; }
     app_notes(path);
 }
+
+/* ================================================================ Terminal de BTIA */
+static window_t *btia_term;
+
+int term_run_capture(const char *cmd, char *out, int max) {
+    if (!wm_alive(btia_term)) {
+        btia_term = app_terminal();
+        strcpy(btia_term->title, "Terminal de BTIA");
+    }
+    term_t *t = btia_term->data;
+    int start = t->n - 1;                     /* ligne d'invite courante */
+    char line[256]; strncpy(line, cmd, sizeof line);
+    uint8_t c = t->cur; t->cur = 15;
+    term_write(btia_term, line, strlen(line));
+    t->cur = c;
+    term_write(btia_term, "\n", 1);
+    term_exec(btia_term, line);
+    int k = 0; out[0] = 0;
+    if (!wm_alive(btia_term)) return 0;
+    for (int i = start + 1; i < t->n && k < max - 2; i++) {
+        int l = strlen(t->lines[i]);
+        if (i == t->n - 1 && !l) break;
+        if (k + l + 2 > max) break;
+        memcpy(out + k, t->lines[i], l); k += l; out[k++] = '\n';
+    }
+    out[k] = 0;
+    term_prompt(btia_term);
+    return k;
+}
+
+const char *btos_version(void) { return VERSION; }

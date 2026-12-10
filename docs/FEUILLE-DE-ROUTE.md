@@ -33,6 +33,9 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 ## v0.7 « Esprit » — fait
 - [x] Assistant IA local (Ollama sur le PC) : fenêtre de discussion + commande `ia`
 
+## v0.8 « BTIA » — fait
+- [x] BTIA : l'IA locale agit sur BTOS (13 outils, confirmations pour les actions risquées)
+
 ## Priorité : web moderne et jeux en ligne
 | Tâche | Qui | Notes |
 |---|---|---|

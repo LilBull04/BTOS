@@ -38,7 +38,12 @@ void wm_dirty(void);
 rect_t wm_client(window_t *w);
 void draw_icon(surface_t *s, int type, int x, int y, int size);
 void wm_message_box(const char *title, const char *text);   /* boîte modale (bloquante) */
-void wm_notify(const char *text);                           /* petite notification en haut à droite */
+void wm_notify(const char *text);
+bool wm_confirm(const char *title, const char *text);       /* Oui / Non */
+bool wm_set_theme(const char *name);
+const char *wm_theme_list(void);
+int  wm_list_windows(char *out, int max);
+bool wm_close_title(const char *title);                           /* petite notification en haut à droite */
 extern char tz_name[8];
 extern int tz_offset;
 void power_off(void);
@@ -52,7 +57,9 @@ window_t *app_about(void);
 window_t *app_browser(const char *url);
 window_t *app_remote(const char *addr);
 window_t *app_ai(void);                   /* assistant IA local (Ollama sur le PC) */
-void ai_ask_terminal(window_t *term, const char *question);   /* écran distant (VNC) */
+void ai_ask_terminal(window_t *term, const char *question);
+int  term_run_capture(const char *cmd, char *out, int max);   /* exécute une commande dans le Terminal de BTIA */
+void term_exec_line(window_t *w, const char *line);   /* écran distant (VNC) */
 void wm_add_idle(void (*fn)(void));        /* appelée à chaque tour de la boucle principale */
 void open_path(const char *path, window_t *console);
 void term_write(window_t *t, const char *s, int len);
