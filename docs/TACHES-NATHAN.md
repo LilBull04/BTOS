@@ -46,11 +46,20 @@ Contraintes :
 - Appeler `snd_init()` dans `main.c` après `net_init()`, et afficher « Son : AC97 » / « Son : aucune carte » sur le port série.
 - Zéro avertissement de compilation, écrit de zéro, commentaires en français (voir `CLAUDE.md`).
 
-## À savoir : petit changement dans `net.c` (ton module)
+## État de la branche `feat/youtube-video` (testé dans QEMU avec la fausse vidéo)
+
+Recherche, miniatures, page vidéo, lecture à ~15 i/s, pause, déplacement dans la barre : tout marche, **sans le son**
+tant que ton pilote n'est pas là (capture : `docs/captures/youtube-lecteur.png`). Dès que `son.c` est fusionné,
+le lecteur demande le son à la passerelle tout seul.
+
+## À savoir : petits changements dans `net.c` (ton module)
 
 Allan a ajouté `int http_wait_ms` (net.c/net.h) : le silence toléré par `http_get` en HTTP simple (0 = 8 s comme avant).
 Le navigateur le met à 90 s pour la passerelle YouTube, car yt-dlp met parfois plus de 8 s à répondre.
-Garde-le si tu retouches `http_get`.
+- `http_get` envoie maintenant le port dans l'en-tête `Host` quand ce n'est pas 80/443 (norme HTTP ; la passerelle
+  s'en sert pour construire ses liens vers `10.0.2.2:8090`).
+
+Garde ces deux points si tu retouches `http_get`.
 
 ## Test
 

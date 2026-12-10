@@ -165,7 +165,8 @@ static bool pump(video_t *v) {
             }
             if (!v->have_pkt) {
                 if (!tcp_take(b, 9)) break;
-                v->ptype = b[0]; v->pts = rd32(b + 1); v->plen = rd32(b + 5);
+                /* les horodatages repartent de 0 au début de chaque flux (même après un « &t= ») */
+                v->ptype = b[0]; v->pts = v->start_ms + rd32(b + 1); v->plen = rd32(b + 5);
                 v->have_pkt = true;
                 if (v->plen > (4u << 20)) { tcp_use(old); fail(v, "Flux vidéo invalide"); return true; }
             }
