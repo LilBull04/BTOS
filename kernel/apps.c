@@ -201,6 +201,7 @@ static void cmd_help(window_t *w) {
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
         "  disque            où est enregistré C:\\ ; « disque installer » ouvre l'installateur\n"
+        "  usb [ejecter]     ouvre la clé USB dans C:\\USB (FAT32), ou la libère\n"
         "  redemarrer, eteindre\n");
 }
 
@@ -379,9 +380,17 @@ static void term_exec(window_t *w, char *line) {
         }
     }
     else if (!stricmp(line, "disque") && !stricmp(arg, "installer")) app_installer();
+    else if (!stricmp(line, "usb")) {
+        char msg[300];
+        if (!stricmp(arg, "ejecter") || !stricmp(arg, "éjecter")) usb_eject(msg, sizeof msg);
+        else { tprintf(w, "Recherche des clés USB...\n"); usb_mount(msg, sizeof msg); }
+        tprintf(w, "%s\n", msg);
+        wm_notify(msg);
+    }
     else if (!stricmp(line, "disque")) {
         tprintf(w, "%s\n", storage_info());
-        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo (%s)\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048), disk_get(i)->kind == DISK_AHCI ? "SATA" : "IDE");
+        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo (%s)\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048),
+                                        disk_get(i)->kind == DISK_AHCI ? "SATA" : disk_get(i)->kind == DISK_USB ? "clé USB" : "IDE");
         if (!disk_count()) tprintf(w, "  aucun disque IDE ou SATA détecté\n");
     }
     else if (!stricmp(line, "redemarrer")) reboot();

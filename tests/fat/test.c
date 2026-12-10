@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
     CHECK(fat_remove(f, "/après plein.txt") && fat_remove(f, "/garde.txt"), "nettoyage");
     fat_unmount(f);
     f = fat_mount(&d, 2048);
-    int n = 0; fat_walk(f, lister, &n);
+    int n = 0; fat_walk(f, lister, &n, 0);
     CHECK(n == 1 + 4 + 1 + 1 + 1 + 119 + 1, "nombre d'entrées après remontage");
     fat_unmount(f);
     fclose(img);

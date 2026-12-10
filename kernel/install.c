@@ -33,15 +33,46 @@ static bool report(bool ok, const char *path) {
     }
     return ok;
 }
-static bool st_write(const char *path, const void *data, uint32_t size) { return is_system(path) || report(fat_write(store, path, data, size), path); }
-static bool st_remove(const char *path) { return is_system(path) || report(fat_remove(store, path), path); }
-static bool st_mkdir(const char *path) { return is_system(path) || report(fat_mkdir(store, path), path); }
+/* C:\USB est la clé USB ; le reste de C:\ (sauf \Systeme) est le disque où BTOS est installé */
+static fat_t *usb_fat;
+static disk_t *usb_disk;
+static bool loading;                 /* chargement en mémoire : rien à réécrire sur le disque */
+
+static bool is_usb(const char *p) { return !strnicmp(p, "/USB", 4) && (!p[4] || p[4] == '/'); }
+
+/* volume et chemin sur ce volume (0 : rien à écrire) */
+static fat_t *route(const char *path, const char **sub) {
+    if (loading) return 0;
+    if (is_usb(path)) { *sub = path[4] ? path + 4 : "/"; return usb_fat; }
+    if (is_system(path)) return 0;
+    *sub = path;
+    return store;
+}
+static bool st_write(const char *path, const void *data, uint32_t size) {
+    const char *s; fat_t *f = route(path, &s);
+    return !f || report(fat_write(f, s, data, size), path);
+}
+static bool st_remove(const char *path) {
+    const char *s; fat_t *f = route(path, &s);
+    if (f && !strcmp(s, "/")) return true;            /* on ne vide jamais toute la clé d'un coup */
+    return !f || report(fat_remove(f, s), path);
+}
+static bool st_mkdir(const char *path) {
+    const char *s; fat_t *f = route(path, &s);
+    return !f || !strcmp(s, "/") || report(fat_mkdir(f, s), path);
+}
 static const vfs_store_t ops = { st_write, st_remove, st_mkdir };
 
+typedef struct { const char *prefix; int n, skipped; } load_t;
+
 static void load_cb(const char *path, bool dir, const uint8_t *data, uint32_t size, void *u) {
-    if (is_system(path)) return;
-    if (dir) vfs_mkdir(path); else vfs_write(path, data, size);
-    (*(int *)u)++;
+    load_t *l = u;
+    (void)size;
+    if (!*l->prefix && (is_system(path) || is_usb(path))) return;
+    char full[300];
+    snprintf(full, sizeof full, "%s%s", l->prefix, path);
+    bool ok = dir ? vfs_mkdir(full) : data && vfs_write(full, data, size);
+    if (ok) l->n++; else l->skipped++;
 }
 
 static void size_text(uint64_t sectors, char *out, int max) {
@@ -78,16 +109,58 @@ void storage_init(const uint8_t *initrd, uint32_t len) {
         if (!btos_disk(d, &part)) continue;
         fat_t *f = fat_mount(d, part);
         if (!f) continue;
-        int n = 0;
-        vfs_set_store(0);
-        fat_walk(f, load_cb, &n);
+        load_t l = { "", 0, 0 };
+        loading = true;
+        fat_walk(f, load_cb, &l, 0);
+        loading = false;
         use_store(d, f);
-        kprintf("Disque : C:\\ chargé depuis %s (%d fichiers et dossiers)\n", d->model, n);
+        kprintf("Disque : C:\\ chargé depuis %s (%d fichiers et dossiers)\n", d->model, l.n);
         return;
     }
 }
 
 bool storage_mounted(void) { return store != 0; }
+
+/* ---------------------------------------------------------------- clé USB dans C:\USB */
+#define USB_BUDGET (96u << 20)        /* au plus 96 Mo de fichiers chargés en mémoire */
+
+bool usb_mount(char *msg, int max) {
+    if (usb_fat) { snprintf(msg, max, "La clé %s est déjà ouverte dans C:\\USB.", usb_disk->model); return true; }
+    if (!usb_started()) disk_scan_usb();
+    for (int i = 0; i < disk_count(); i++) {
+        disk_t *d = disk_get(i);
+        if (d->kind != DISK_USB) continue;
+        const char *why;
+        fat_t *f = fat_mount_any(d, &why);
+        if (!f) { snprintf(msg, max, "La clé %s est %s.", d->model, why); return false; }
+        uint32_t budget = USB_BUDGET;
+        load_t l = { "/USB", 0, 0 };
+        loading = true;
+        vfs_mkdir("/USB");
+        fat_walk(f, load_cb, &l, &budget);
+        loading = false;
+        usb_fat = f; usb_disk = d;
+        vfs_set_store(&ops);
+        char sz[24]; size_text(d->sectors, sz, sizeof sz);
+        int k = snprintf(msg, max, "Clé %s (%s) ouverte dans C:\\USB : %d fichiers et dossiers.", d->model, sz, l.n);
+        if (l.skipped) snprintf(msg + k, max - k, " %d fichier(s) trop gros ou trop nombreux non affichés.", l.skipped);
+        return true;
+    }
+    snprintf(msg, max, usb_started() && disk_count() ? "Aucune clé USB trouvée (voir le journal pour le détail)." : "Aucune clé USB trouvée.");
+    return false;
+}
+
+bool usb_eject(char *msg, int max) {
+    if (!usb_fat) { snprintf(msg, max, "Aucune clé USB n'est ouverte."); return false; }
+    fat_unmount(usb_fat);                 /* écrit ce qui reste en attente */
+    usb_fat = 0;
+    loading = true;
+    vfs_remove("/USB");                   /* retire C:\USB de la mémoire, sans toucher à la clé */
+    loading = false;
+    snprintf(msg, max, "La clé %s peut être retirée.", usb_disk->model);
+    usb_disk = 0;
+    return true;
+}
 const char *storage_info(void) { return info; }
 
 /* ---------------------------------------------------------------- installateur */
@@ -202,6 +275,17 @@ static void btn(surface_t *s, rect_t r, const char *label, uint32_t bg, uint32_t
     draw_text_center(s, font_bold, r, label, fg);
 }
 
+/* disques proposés : pas les clés USB (BTOS ne sait pas encore garder C:\ sur une clé au démarrage) */
+static int inst_count(void) {
+    int n = 0;
+    for (int i = 0; i < disk_count(); i++) if (disk_get(i)->kind != DISK_USB) n++;
+    return n;
+}
+static disk_t *inst_disk(int j) {
+    for (int i = 0; i < disk_count(); i++) if (disk_get(i)->kind != DISK_USB && !j--) return disk_get(i);
+    return 0;
+}
+
 static void inst_paint(window_t *w, surface_t *s, rect_t c) {
     (void)w;
     fill_round(s, c.x, c.y, c.w, c.h, 10, RGBA(255, 255, 255, 150));
@@ -221,15 +305,15 @@ static void inst_paint(window_t *w, surface_t *s, rect_t c) {
     }
     fill_round(s, c.x + 20, c.y + 80, c.w - 40, 46, 10, RGBA(255, 200, 80, 70));
     draw_text(s, font_ui, c.x + 32, c.y + 86, "Attention : tout le contenu du disque choisi sera effacé.", TXT);
-    draw_text(s, font_ui, c.x + 32, c.y + 104, "Démarrage BIOS (« Legacy ») ; disques IDE ou SATA (AHCI). Pas encore d'UEFI ni d'USB.", DIM);
-    if (!disk_count()) {
+    draw_text(s, font_ui, c.x + 32, c.y + 104, "Démarrage BIOS (« Legacy ») ; disques IDE ou SATA (AHCI). Pas encore d'UEFI.", DIM);
+    if (!inst_count()) {
         draw_text(s, font_ui, c.x + 30, c.y + 150, "Aucun disque compatible n'a été trouvé.", TXT);
         draw_text(s, font_ui, c.x + 30, c.y + 172, "Dans QEMU : ajoutez un disque avec -hda disque.img (voir le Lisez-moi).", DIM);
-        draw_text(s, font_ui, c.x + 30, c.y + 194, "Les disques NVMe et les clés USB ne sont pas encore pris en charge.", DIM);
+        draw_text(s, font_ui, c.x + 30, c.y + 194, "Les disques NVMe ne sont pas encore pris en charge (clés USB : pas encore démarrables).", DIM);
         return;
     }
-    for (int i = 0; i < disk_count(); i++) {
-        disk_t *d = disk_get(i);
+    for (int i = 0; i < inst_count(); i++) {
+        disk_t *d = inst_disk(i);
         rect_t r = { c.x + 20, c.y + 142 + i * 74, c.w - 40, 66 };
         fill_round(s, r.x, r.y, r.w, r.h, 12, RGBA(255, 255, 255, 190));
         draw_icon(s, ICON_DISK, r.x + 12, r.y + 13, 40);
@@ -250,10 +334,10 @@ static void inst_mouse(window_t *w, int ev, int x, int y) {
     bool on_main = x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
     if (ins.state == S_DONE) { if (on_main) reboot(); return; }
     if (ins.state == S_FAIL) { if (on_main) { ins.state = S_CHOOSE; wm_dirty(); } return; }
-    for (int i = 0; i < disk_count(); i++) {
+    for (int i = 0; i < inst_count(); i++) {
         r = disk_btn(c, i);
         if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
-        disk_t *d = disk_get(i);
+        disk_t *d = inst_disk(i);
         char sz[24], q[300]; size_text(d->sectors, sz, sizeof sz);
         snprintf(q, sizeof q, "Tout le contenu du disque « %s » (%s) sera effacé définitivement, puis BTOS y sera installé. Continuer ?",
                  d->model[0] ? d->model : "sans nom", sz);
@@ -268,7 +352,7 @@ static void inst_mouse(window_t *w, int ev, int x, int y) {
 window_t *app_installer(void) {
     if (ins.win && wm_alive(ins.win)) return ins.win;
     if (ins.state != S_RUN) ins.state = S_CHOOSE;
-    window_t *w = wm_open("Installer BTOS", ICON_DISK, 600, 150 + (disk_count() > 1 ? disk_count() : 1) * 74 + 60);
+    window_t *w = wm_open("Installer BTOS", ICON_DISK, 600, 150 + (inst_count() > 1 ? inst_count() : 1) * 74 + 60);
     w->paint = inst_paint; w->mouse = inst_mouse;
     w->resizable = false;
     ins.win = w;

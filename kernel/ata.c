@@ -89,8 +89,15 @@ static bool command(disk_t *d, uint64_t lba, int count, bool write) {
     return true;
 }
 
+int disk_scan_usb(void) {
+    int n = usb_init(disks + ndisks, 8 - ndisks);
+    ndisks += n;
+    return n;
+}
+
 bool disk_read(disk_t *d, uint64_t lba, int count, void *buf) {
     if (d->kind == DISK_AHCI) return ahci_rw(d, lba, count, buf, false);
+    if (d->kind == DISK_USB) return usb_rw(d, lba, count, buf, false);
     if (!command(d, lba, count, false)) return false;
     uint8_t *p = buf;
     for (int i = 0; i < count; i++) {
@@ -104,6 +111,7 @@ bool disk_read(disk_t *d, uint64_t lba, int count, void *buf) {
 
 bool disk_write(disk_t *d, uint64_t lba, int count, const void *buf) {
     if (d->kind == DISK_AHCI) return ahci_rw(d, lba, count, (void *)buf, true);
+    if (d->kind == DISK_USB) return usb_rw(d, lba, count, (void *)buf, true);
     if (!command(d, lba, count, true)) return false;
     const uint8_t *p = buf;
     for (int i = 0; i < count; i++) {

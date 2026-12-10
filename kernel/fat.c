@@ -446,7 +446,7 @@ bool fat_remove(fat_t *f, const char *path) {
 }
 
 static void walk(fat_t *f, uint32_t clus, const char *prefix, int depth,
-                 void (*cb)(const char *, bool, const uint8_t *, uint32_t, void *), void *u) {
+                 void (*cb)(const char *, bool, const uint8_t *, uint32_t, void *), void *u, uint32_t *budget) {
     dir_t d; ent_t e;
     if (depth > 16 || !dir_load(f, clus, &d)) return;
     int pos = 0;
@@ -456,18 +456,37 @@ static void walk(fat_t *f, uint32_t clus, const char *prefix, int depth,
         if (e.e[11] & ATTR_DIR) {
             uint32_t c = ent_clus(e.e);
             cb(path, true, 0, 0, u);
-            if (valid(f, c)) walk(f, c, path, depth + 1, cb, u);
+            if (valid(f, c)) walk(f, c, path, depth + 1, cb, u, budget);
         } else {
-            uint32_t sz;
+            uint32_t sz = le32(e.e + 28);
+            if (budget && sz > *budget) { cb(path, false, 0, sz, u); continue; }
             uint8_t *data = fat_read(f, path, &sz);
-            if (data) { cb(path, false, data, sz, u); kfree(data); }
+            if (data) { if (budget) *budget -= sz; cb(path, false, data, sz, u); kfree(data); }
         }
     }
     dir_free(&d);
 }
 
-void fat_walk(fat_t *f, void (*cb)(const char *, bool, const uint8_t *, uint32_t, void *), void *u) {
-    if (f) walk(f, f->root, "", 0, cb, u);
+void fat_walk(fat_t *f, void (*cb)(const char *, bool, const uint8_t *, uint32_t, void *), void *u, uint32_t *budget) {
+    if (f) walk(f, f->root, "", 0, cb, u, budget);
+}
+
+fat_t *fat_mount_any(disk_t *dk, const char **why) {
+    static const char *msg;
+    uint8_t b[512];
+    msg = "illisible";
+    if (why) *why = msg;
+    if (!disk_read(dk, 0, 1, b) || b[510] != 0x55 || b[511] != 0xAA) return 0;
+    if (!memcmp(b + 82, "FAT32", 5)) return fat_mount(dk, 0);            /* disque entier, sans table */
+    bool other = !memcmp(b + 3, "EXFAT", 5) || !memcmp(b + 3, "NTFS", 4) || !memcmp(b + 54, "FAT1", 4);
+    for (int i = 0; i < 4 && !other; i++) {
+        const uint8_t *e = b + 446 + i * 16;
+        uint32_t start = le32(e + 8);
+        if ((e[4] == 0x0B || e[4] == 0x0C) && start) { fat_t *f = fat_mount(dk, start); if (f) return f; }
+        if (e[4] == 0x07 || e[4] == 0x06 || e[4] == 0x0E || e[4] == 0x04) other = true;
+    }
+    if (why) *why = other ? "formatée en exFAT, NTFS ou FAT16 (BTOS ne lit que FAT32)" : "sans partition FAT32";
+    return 0;
 }
 
 /* ================================================================ montage et formatage */
