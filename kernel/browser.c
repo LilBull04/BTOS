@@ -340,7 +340,7 @@ static void layout(browser_t *b, int width) {
             p = e < end ? e + 1 : end;
 
             /* balises dont le contenu est ignoré */
-            if (!close && (is(name, "script") || is(name, "style") || is(name, "noscript") || is(name, "svg") || is(name, "template"))) {
+            if (!close && (is(name, "script") || is(name, "style") || is(name, "svg") || is(name, "template"))) {
                 char endtag[24]; snprintf(endtag, sizeof endtag, "</%s", name);
                 int el = strlen(endtag);
                 while (p < end && strnicmp(p, endtag, el)) p++;
@@ -458,6 +458,74 @@ static void layout(browser_t *b, int width) {
 }
 
 /* ================================================================ chargement */
+/* ================================================================ pages qui exigent JavaScript */
+/* longueur approximative du texte visible et nombre de scripts */
+static void page_stats(const char *h, int len, int *text, int *scripts) {
+    *text = 0; *scripts = 0;
+    for (int i = 0; i < len; i++) {
+        if (h[i] != '<') { if ((uint8_t)h[i] > ' ') (*text)++; continue; }
+        if (!strnicmp(h + i, "<script", 7) || !strnicmp(h + i, "<style", 6)) {
+            bool sc = !strnicmp(h + i, "<script", 7);
+            if (sc) (*scripts)++;
+            const char *endtag = sc ? "</script" : "</style";
+            int el = strlen(endtag);
+            while (i < len && strnicmp(h + i, endtag, el)) i++;
+        }
+        if (!strnicmp(h + i, "<head", 5) && h[i + 5] != 'e') { /* l'en-tête ne compte pas comme du texte visible */
+            while (i < len && strnicmp(h + i, "</head", 6)) { if (!strnicmp(h + i, "<script", 7)) (*scripts)++; i++; }
+        }
+        while (i < len && h[i] != '>') i++;
+    }
+}
+
+/* Cherche <meta http-equiv="refresh" content="N;url=..."> : renvoie l'URL cible (navigateur sans JavaScript) */
+static bool meta_refresh(const char *h, int len, char *out, int max) {
+    for (int i = 0; i + 10 < len && i < 200000; i++) {
+        if (strnicmp(h + i, "<meta", 5)) continue;
+        int e = i; while (e < len && h[e] != '>') e++;
+        bool refresh = false;
+        for (int k = i; k + 7 < e; k++) if (!strnicmp(h + k, "refresh", 7)) { refresh = true; break; }
+        if (!refresh) continue;
+        for (int k = i; k + 4 < e; k++) {
+            if (strnicmp(h + k, "url=", 4)) continue;
+            k += 4;
+            if (h[k] == '\'' || h[k] == '"') k++;
+            int n = 0;
+            while (k < e && h[k] != '"' && h[k] != '\'' && h[k] != ' ' && n < max - 1) {
+                if (!strncmp(h + k, "&amp;", 5)) { out[n++] = '&'; k += 5; continue; }
+                out[n++] = h[k++];
+            }
+            out[n] = 0;
+            return n > 0;
+        }
+    }
+    return false;
+}
+
+/* Ajoute en haut de la page un bandeau expliquant que le site a besoin de JavaScript */
+static char *js_banner(const char *host, const char *html, int len, int *outlen) {
+    char ban[2048];
+    int n = snprintf(ban, sizeof ban,
+        "<h2>Ce site a besoin de JavaScript</h2>"
+        "<p>La connexion a réussi (%s), mais ce site construit sa page avec JavaScript, que le navigateur BTOS "
+        "n'exécute pas encore. Voici ce qu'il a envoyé sans JavaScript :</p><ul>", host);
+    if (strstr(host, "google."))
+        n += snprintf(ban + n, sizeof ban - n,
+            "<li>Pour chercher sur le web, tapez vos mots-clés dans la barre d'adresse : "
+            "BTOS utilise <a href=\"https://lite.duckduckgo.com/lite/\">DuckDuckGo Lite</a>, qui fonctionne sans JavaScript.</li>");
+    if (strstr(host, "youtube.") || strstr(host, "youtu.be"))
+        n += snprintf(ban + n, sizeof ban - n,
+            "<li>Pour parcourir les vidéos sans JavaScript, essayez une interface alternative à YouTube (service externe "
+            "qui récupère YouTube pour vous) : <a href=\"https://yewtu.be/feed/popular\">yewtu.be</a> ou "
+            "<a href=\"https://inv.nadeko.net/feed/popular\">inv.nadeko.net</a>. La lecture des vidéos n'est pas encore "
+            "possible dans BTOS (il faut un décodeur vidéo).</li>");
+    n += snprintf(ban + n, sizeof ban - n, "</ul><hr>");
+    char *o = kmalloc(n + len + 1);
+    memcpy(o, ban, n); memcpy(o + n, html, len); o[n + len] = 0;
+    *outlen = n + len;
+    return o;
+}
+
 static void set_html(browser_t *b, const char *html, int len) {
     if (b->html) kfree(b->html);
     b->html = kmalloc(len + 1);
@@ -542,7 +610,23 @@ static void load(window_t *w, const char *url_in) {
             error_page(b, "Type de fichier non pris en charge", m, 0);
         } else if (r.status >= 400) {
             set_html(b, (char *)r.body, r.len);
-        } else set_html(b, (char *)r.body, r.len);
+        } else {
+            /* redirection <meta refresh> (souvent dans <noscript>) */
+            char mr[512], next[512];
+            if (hop < 5 && r.len < 300000 && meta_refresh((char *)r.body, r.len, mr, sizeof mr)
+                && url_resolve(url, mr, next, sizeof next) && strcmp(next, url)) {
+                kfree(r.body);
+                strncpy(url, next, sizeof url);
+                strncpy(b->url, url, sizeof b->url);
+                continue;
+            }
+            int text, scripts;
+            page_stats((char *)r.body, r.len, &text, &scripts);
+            if (scripts >= 3 && text < 400) {
+                int nl; char *h = js_banner(host, (char *)r.body, r.len, &nl);
+                set_html(b, h, nl); kfree(h);
+            } else set_html(b, (char *)r.body, r.len);
+        }
         kfree(r.body);
         if (https) snprintf(b->status, sizeof b->status, "Terminé (%d) - %d,%d Ko en %u ms - %s - certificat non vérifié",
                             r.status, r.len / 1024, (r.len % 1024) * 10 / 1024, ms, tls_info.cipher);
