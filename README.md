@@ -30,6 +30,13 @@ de **vrais programmes Windows (.exe)**.
 |---|---|---|---|---|---|
 | ![](docs/captures/javascript.png) | ![](docs/captures/images.png) | ![](docs/captures/navigateur-https.png) | ![](docs/captures/ping.png) | ![](docs/captures/fichiers-bloc-notes.png) | ![](docs/captures/boite-exe.png) |
 
+## Le bureau (décembre 2026)
+
+- **Réglages** : thème clair ou sombre (ou automatique), couleur d'accentuation, dix fonds d'écran calculés, Dock, affichage, son, clavier, date, réseau, sécurité. Enregistrés quand BTOS est installé sur un disque.
+- **Fenêtres et navigation** : Dock au choix (clic droit), menu en grille, recherche et calcul (Ctrl + Espace), vue d'ensemble (Alt + Espace), Alt + Tab, fenêtres aimantées aux bords, widgets, calendrier, notifications, clic droit.
+- **Applications** : BTNav (onglets), Fichiers et Corbeille, Bloc-notes, Terminal, Calculatrice, Agenda, Horloge et minuteur, Images et capture d'écran, Dessin, Piano, Moniteur d'activité, quatre jeux (Mines, Serpent, Fusion, Briques).
+- **Sécurité et veille** : code de session (bloque l'écran, ne chiffre pas le disque), verrouillage automatique, écran de veille.
+
 ## Limites actuelles (à lire)
 
 - **Certificats** : pas de liste de révocation. Le code de sécurité n'a pas été relu par une personne : ne saisissez pas de mot de passe.
@@ -116,7 +123,18 @@ kernel/       le noyau (C + assembleur)
   drivers.c   minuterie, clavier, souris, horloge
   mem.c       allocateur mémoire
   gfx.c       moteur graphique
-  wm.c        gestionnaire de fenêtres « verre »
+  wm.c        gestionnaire de fenêtres « verre », Dock, bureau, widgets
+  surcouches.c menu, recherche, clic droit, Alt+Tab, calendrier
+  systeme.c   préférences enregistrées, thème, presse-papiers
+  fonds.c     fonds d'écran calculés
+  prefs.c     application Réglages
+  fichiers.c  application Fichiers et corbeille
+  images.c    capture d'écran et visionneuse
+  outils.c    Calculatrice et Moniteur d'activité
+  creation.c  Dessin, Horloge, Piano, sons
+  agenda.c    Agenda
+  jeux.c      les quatre jeux
+  btnav.c     interface de BTNav (le moteur de page est dans browser.c)
   apps.c      Terminal, Fichiers, Bloc-notes, À propos
   vfs.c       système de fichiers en mémoire
   pe.c        chargeur .exe + API Win32

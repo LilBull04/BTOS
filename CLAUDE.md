@@ -69,6 +69,14 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   sans changement visuel ne déclenche pas de recomposition : les fenêtres peuvent fournir `hover()` pour le signaler.
 - Chaînes : UTF-8 dans le code ; les octets Latin-1 isolés (claviers, .exe) sont aussi acceptés par `utf8_next`.
 
+## Le bureau (ajouts de décembre 2026, session de ROUDERGUENathan)
+
+- Une préférence : un champ dans `prefs_t` (`systeme.h`), une ligne dans `CLES` (`systeme.c`), puis `prefs_enregistrer()`. Couleurs : `theme_ui()` et `accent()`, jamais de couleur de fond en dur dans une nouvelle application.
+- Une application : sa fonction `app_xxx()` dans `wm.h`, une icône (`ICON_XXX`, dessinée dans `wm.c`), une entrée dans `APPS` (`surcouches.c`), sa cible dans `wm_lancer`. Si elle suit le thème elle-même, l'ajouter à la liste qui désactive `screen.nuit` dans `paint_window`.
+- `surface_t.nuit` assombrit automatiquement les applications dessinées en clair (Terminal, Bloc-notes, installateur, BTIA).
+- Les clics droits arrivent aux fenêtres en `EV_DROIT`. Raccourcis : `KEY_*` dans `kernel.h`, produits par `drivers.c`.
+- BTNav : `btnav.c` dessine toute l'interface ; `browser.c` ne garde que le moteur de page (`btnav.h`). Un seul chargement réseau à la fois (la pile n'est pas réentrante).
+
 ## Conventions
 - C11 (gnu11), freestanding, pas de bibliothèque standard : utiliser lib.c.
 - Indentation 4 espaces, accolades sur la même ligne, noms en `snake_case`.
