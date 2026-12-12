@@ -8,8 +8,10 @@
  * Ici, pas d'interruption : on lit l'anneau d'événements en boucle. Pas de pagination : adresse = adresse physique.
  * Claviers et souris : protocole « boot » (le mode simple que les BIOS utilisent aussi), rapports de 8 octets lus sur
  * un point d'accès « interrupt », traduits en codes de touche PS/2 pour réutiliser la gestion du clavier (AZERTY…).
- * Limites : pas de concentrateur (hub) USB externe, une seule clé à la fois, secteurs de 512 octets, pas de
- * détection du débranchement. */
+ * Hubs USB 2 et 1.1 (jusqu'à 5 en cascade) : ports alimentés et remis à zéro par requêtes de classe ; le contrôleur
+ * reçoit le chemin (« route string ») et, pour un périphérique lent derrière un hub haut débit, le hub « traducteur ».
+ * Limites : pas la partie SuperSpeed des hubs USB 3, une seule clé ouverte à la fois, secteurs de 512 octets,
+ * pas de détection du débranchement. */
 #include "disk.h"
 
 static inline void outl_(uint16_t p, uint32_t v) { __asm__ volatile("outl %0,%1" :: "a"(v), "Nd"(p)); }
@@ -36,7 +38,7 @@ static void *aligned(uint32_t size, uint32_t align) {
 
 /* ---------------------------------------------------------------- anneaux */
 enum { TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_LINK = 6, TRB_ENABLE_SLOT = 9,
-       TRB_ADDRESS = 11, TRB_CONFIG_EP = 12, TRB_RESET_EP = 14, TRB_SET_DEQ = 16,
+       TRB_ADDRESS = 11, TRB_CONFIG_EP = 12, TRB_EVAL_CTX = 13, TRB_RESET_EP = 14, TRB_SET_DEQ = 16,
        EV_TRANSFER = 32, EV_COMMAND = 33 };
 enum { CC_SUCCESS = 1, CC_STALL = 6, CC_SHORT = 13 };
 #define RING_N 256
@@ -83,8 +85,13 @@ typedef struct {
     uint8_t *rep, prev[8];                 /* rapport reçu, rapport précédent */
 } hid_t;
 
+/* position d'un périphérique dans l'arbre USB : port de la racine, chemin à travers les hubs (« route string »,
+   4 bits par étage), et hub haut débit le plus proche pour les périphériques lents (« Transaction Translator ») */
+typedef struct { int root, route, depth, tt_slot, tt_port; } pos_t;
+
 typedef struct {
     int slot, port, speed;
+    pos_t pos;
     hid_t hid[2]; int nhid;
     ring_t ep0, rin, rout;
     int dci_in, dci_out, mps_in, mps_out, iface;
@@ -368,17 +375,21 @@ static bool setup_hid(usbdev_t *d, uint16_t vid, uint16_t pid) {
     }
     if (nhids < 8) hids[nhids++] = d;
     for (int k = 0; k < d->nhid; k++) hid_queue(d, &d->hid[k]);
-    kprintf("USB : port %d : %s%s (%x:%x)\n", d->port, d->hid[0].proto == 1 ? "clavier" : "souris",
+    kprintf("USB : port %d%s : %s%s (%x:%x)\n", d->port, d->pos.depth ? " (derriere un hub)" : "", d->hid[0].proto == 1 ? "clavier" : "souris",
             d->nhid > 1 ? (d->hid[1].proto == 1 ? " + clavier" : " + souris") : "", vid, pid);
     return false;                                                    /* pas un disque */
 }
 
-static bool setup_device(int port, int speed, disk_t *out) {
+static int setup_hub(usbdev_t *d, disk_t *out, int max);
+
+/* prépare le périphérique branché en pos ; renvoie le nombre de disques ajoutés à out (clé, ou clés derrière un hub) */
+static int setup_device(const pos_t *pos, int speed, disk_t *out, int max) {
     usbdev_t *d = kcalloc(sizeof *d);
-    d->port = port; d->speed = speed;
+    int port = pos->root;
+    d->port = port; d->speed = speed; d->pos = *pos;
     d->buf = aligned(4096, 4096);
     d->dma = aligned(65536, 65536);                   /* un TRB ne doit pas franchir une limite de 64 Ko */
-    if (command(0, 0, TRB_ENABLE_SLOT << 10, &d->slot) != CC_SUCCESS || d->slot < 1 || d->slot > hc.slots) return false;
+    if (command(0, 0, TRB_ENABLE_SLOT << 10, &d->slot) != CC_SUCCESS || d->slot < 1 || d->slot > hc.slots) return 0;
     uint8_t *octx = aligned(hc.ctx * 32, 64);
     hc.dcbaa[d->slot] = phys(octx);
     d->ictx = aligned(hc.ctx * 33, 64);
@@ -386,19 +397,35 @@ static bool setup_device(int port, int speed, disk_t *out) {
     int mps = speed >= 4 ? 512 : speed == 3 ? 64 : 8;
     uint32_t *icc = ctx_at(d->ictx, 0), *slot = ctx_at(d->ictx, 1), *ep0 = ctx_at(d->ictx, 2);
     icc[1] = 3;                                         /* ajoute : contexte du périphérique + point d'accès 0 */
-    slot[0] = (uint32_t)speed << 20 | 1u << 27;
+    slot[0] = (uint32_t)pos->route | (uint32_t)speed << 20 | 1u << 27;
     slot[1] = (uint32_t)port << 16;
+    slot[2] = (uint32_t)pos->tt_slot | (uint32_t)pos->tt_port << 8;
     ep0[1] = 3 << 1 | 4 << 3 | (uint32_t)mps << 16;     /* 3 essais, type « contrôle » */
     ep0[2] = phys((void *)d->ep0.t) | 1; ep0[3] = 0; ep0[4] = 8;
     if (command(phys(d->ictx), 0, TRB_ADDRESS << 10 | (uint32_t)d->slot << 24, 0) != CC_SUCCESS) {
-        kprintf("USB : port %d, adresse refusee\n", port); return false;
+        kprintf("USB : port %d (route %x), adresse refusee\n", port, pos->route); return 0;
     }
-    if (control(d, 0x80, 6, 0x0100, 0, 18) != CC_SUCCESS) return false;    /* descripteur du périphérique */
+    if (speed == 1) {                                   /* pleine vitesse : la vraie taille des paquets du point 0 */
+        if (control(d, 0x80, 6, 0x0100, 0, 8) != CC_SUCCESS) return 0;
+        int real = d->buf[7];
+        if (real != 8 && (real == 16 || real == 32 || real == 64)) {
+            memset(d->ictx, 0, hc.ctx * 3);
+            icc[1] = 2;
+            ep0[1] = 3 << 1 | 4 << 3 | (uint32_t)real << 16;
+            ep0[2] = phys((void *)(d->ep0.t + d->ep0.idx * 4)) | d->ep0.cycle; ep0[4] = 8;
+            command(phys(d->ictx), 0, TRB_EVAL_CTX << 10 | (uint32_t)d->slot << 24, 0);
+        }
+    }
+    if (control(d, 0x80, 6, 0x0100, 0, 18) != CC_SUCCESS) return 0;    /* descripteur du périphérique */
     uint16_t vid = d->buf[8] | d->buf[9] << 8, pid = d->buf[10] | d->buf[11] << 8;
-    if (control(d, 0x80, 6, 0x0200, 0, 9) != CC_SUCCESS) return false;     /* configuration (en-tête) */
+    if (d->buf[4] == 9) {                                                    /* concentrateur (hub) */
+        if (control(d, 0x80, 6, 0x0200, 0, 9) != CC_SUCCESS || control(d, 0x00, 9, d->buf[5], 0, 0) != CC_SUCCESS) return 0;
+        return setup_hub(d, out, max);
+    }
+    if (control(d, 0x80, 6, 0x0200, 0, 9) != CC_SUCCESS) return 0;     /* configuration (en-tête) */
     int total = d->buf[2] | d->buf[3] << 8, cfg = d->buf[5];
     if (total > 1024) total = 1024;
-    if (control(d, 0x80, 6, 0x0200, 0, total) != CC_SUCCESS) return false;
+    if (control(d, 0x80, 6, 0x0200, 0, total) != CC_SUCCESS) return 0;
     /* recherche d'une interface « stockage de masse, SCSI, Bulk-Only » et de ses deux points d'accès,
        ou d'interfaces « clavier » / « souris » (HID, sous-classe boot) avec leur point d'accès « interrupt » */
     bool found = false;
@@ -423,8 +450,8 @@ static bool setup_device(int port, int speed, disk_t *out) {
             cur = 0;
         }
     }
-    if (!found && !d->nhid) { kprintf("USB : port %d : peripherique %x:%x non pris en charge\n", port, vid, pid); return false; }
-    if (control(d, 0x00, 9, cfg, 0, 0) != CC_SUCCESS) return false;          /* SET_CONFIGURATION */
+    if (!found && !d->nhid) { kprintf("USB : port %d : peripherique %x:%x non pris en charge\n", port, vid, pid); return 0; }
+    if (control(d, 0x00, 9, cfg, 0, 0) != CC_SUCCESS) return 0;          /* SET_CONFIGURATION */
     if (!found) return setup_hid(d, vid, pid);
     d->dci_in = (d->ep_in & 0x0F) * 2 + 1;
     d->dci_out = (d->ep_out & 0x0F) * 2;
@@ -440,11 +467,11 @@ static bool setup_device(int port, int speed, disk_t *out) {
     eo[1] = 3 << 1 | 2 << 3 | (uint32_t)d->mps_out << 16;                      /* « bulk » sortant */
     eo[2] = phys((void *)d->rout.t) | 1; eo[4] = 1024;
     if (command(phys(d->ictx), 0, TRB_CONFIG_EP << 10 | (uint32_t)d->slot << 24, 0) != CC_SUCCESS) {
-        kprintf("USB : configuration des points d'acces refusee\n"); return false;
+        kprintf("USB : configuration des points d'acces refusee\n"); return 0;
     }
-    if (!storage_setup(d, out)) { kprintf("USB : la cle ne repond pas aux commandes SCSI\n"); return false; }
-    kprintf("Disque : %s, %u Mo (cle USB, port %d)\n", out->model, (uint32_t)(out->sectors / 2048), port);
-    return true;
+    if (!storage_setup(d, out)) { kprintf("USB : la cle ne repond pas aux commandes SCSI\n"); return 0; }
+    kprintf("Disque : %s, %u Mo (cle USB, port %d%s)\n", out->model, (uint32_t)(out->sectors / 2048), port, pos->depth ? ", derriere un hub" : "");
+    return 1;
 }
 
 /* ---------------------------------------------------------------- démarrage du contrôleur */
@@ -507,6 +534,65 @@ static bool hc_start(uint32_t bar) {
 static bool started;
 static uint32_t done_ports;                       /* ports déjà examinés */
 
+/* ---------------------------------------------------------------- concentrateurs (hubs) USB 2 et 1.1 */
+typedef struct { usbdev_t *d; int nports; uint32_t done; } hub_t;
+static hub_t hubs[8];
+static int nhubs;
+
+static int hub_scan(hub_t *h, disk_t *out, int max) {
+    usbdev_t *d = h->d;
+    int n = 0;
+    for (int p = 1; p <= h->nports && p < 32 && n < max; p++) {
+        if (h->done & 1u << p) continue;
+        if (control(d, 0xA3, 0, 0, p, 4) != CC_SUCCESS) continue;          /* GET_STATUS du port */
+        uint16_t st = d->buf[0] | d->buf[1] << 8;
+        if (!(st & 1)) continue;                                         /* rien de branché */
+        h->done |= 1u << p;
+        control(d, 0x23, 1, 16, p, 0);                                   /* efface C_PORT_CONNECTION */
+        sleep_ms(100);                                                   /* stabilisation du branchement */
+        control(d, 0x23, 3, 4, p, 0);                                    /* SET_FEATURE(PORT_RESET) */
+        uint16_t ch = 0;
+        for (int i = 0; i < 50; i++) {
+            sleep_ms(10);
+            if (control(d, 0xA3, 0, 0, p, 4) != CC_SUCCESS) break;
+            st = d->buf[0] | d->buf[1] << 8; ch = d->buf[2] | d->buf[3] << 8;
+            if (ch & 0x10) break;                                        /* C_PORT_RESET : remise à zéro finie */
+        }
+        control(d, 0x23, 1, 20, p, 0);                                   /* efface C_PORT_RESET */
+        sleep_ms(20);
+        if (!(st & 2)) { kprintf("USB : hub (port %d), prise %d non activee\n", d->port, p); continue; }
+        int speed = (st & 0x200) ? 2 : (st & 0x400) ? 3 : 1;             /* lente, haute, pleine vitesse */
+        pos_t c = d->pos;
+        if (c.depth >= 5) { kprintf("USB : trop de hubs en cascade\n"); continue; }
+        c.route |= (p > 15 ? 15 : p) << (4 * c.depth);
+        c.depth++;
+        if (d->speed == 3 && speed < 3) { c.tt_slot = d->slot; c.tt_port = p; }   /* traduction par ce hub */
+        n += setup_device(&c, speed, out + n, max - n);
+    }
+    return n;
+}
+
+static int setup_hub(usbdev_t *d, disk_t *out, int max) {
+    if (d->speed >= 4) { kprintf("USB : hub USB 3 (partie SuperSpeed non prise en charge)\n"); return 0; }
+    if (control(d, 0xA0, 6, 0x2900, 0, 9) != CC_SUCCESS) { kprintf("USB : hub sans descripteur\n"); return 0; }
+    int nports = d->buf[2], chars = d->buf[3] | d->buf[4] << 8, pwr = d->buf[5] * 2;
+    if (nhubs >= 8 || nports < 1) return 0;
+    memset(d->ictx, 0, hc.ctx * 3);                                      /* le contrôleur doit savoir que c'est un hub */
+    uint32_t *icc = ctx_at(d->ictx, 0), *slot = ctx_at(d->ictx, 1);
+    icc[1] = 1;
+    slot[0] = (uint32_t)d->pos.route | (uint32_t)d->speed << 20 | 1u << 26 | 1u << 27;
+    slot[1] = (uint32_t)d->port << 16 | (uint32_t)nports << 24;
+    slot[2] = (uint32_t)d->pos.tt_slot | (uint32_t)d->pos.tt_port << 8 | (uint32_t)((chars >> 5) & 3) << 16;
+    if (command(phys(d->ictx), 0, TRB_CONFIG_EP << 10 | (uint32_t)d->slot << 24, 0) != CC_SUCCESS)
+        kprintf("USB : le controleur refuse le hub\n");
+    kprintf("USB : hub de %d prises (port %d, %s)\n", nports, d->port, d->speed == 3 ? "USB 2" : "USB 1.1");
+    for (int p = 1; p <= nports; p++) control(d, 0x23, 3, 8, p, 0);     /* SET_FEATURE(PORT_POWER) */
+    sleep_ms(pwr + 100);
+    hub_t *h = &hubs[nhubs++];
+    h->d = d; h->nports = nports; h->done = 0;
+    return hub_scan(h, out, max);
+}
+
 static int scan_ports(disk_t *out, int max) {
     int n = 0;
     for (int p = 0; p < hc.ports && p < 32 && n < max; p++) {
@@ -522,8 +608,10 @@ static int scan_ports(disk_t *out, int max) {
         sc = r32(hc.op, o);
         w32(hc.op, o, (sc & ~0x00FE0002u) | (sc & 0x00FE0000u));   /* efface les indicateurs de changement */
         if (!(sc & 2)) { kprintf("USB : port %d non active\n", p + 1); continue; }
-        if (setup_device(p + 1, (sc >> 10) & 0xF, &out[n])) n++;
+        pos_t pos = { p + 1, 0, 0, 0, 0 };
+        n += setup_device(&pos, (sc >> 10) & 0xF, out + n, max - n);
     }
+    for (int i = 0; i < nhubs && n < max; i++) n += hub_scan(&hubs[i], out + n, max - n);   /* nouveaux branchements */
     return n;
 }
 

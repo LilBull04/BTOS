@@ -28,10 +28,11 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le
   noyau ELF et l'initrd, mode VESA, infos Multiboot), noyau au secteur 64, partition FAT32 à partir du secteur 32768 (16 Mo).
   BIOS (Legacy) seulement, pas d'UEFI ni de NVMe pour l'instant.
-- USB : usb.c (xHCI sans IRQ, sans hub) : claviers et souris en protocole « boot » (rapports traduits en codes PS/2
+- USB : usb.c (xHCI sans IRQ ; hubs USB 2 et 1.1 en cascade, 5 étages, avec « route string » et TT ; pas la partie
+  SuperSpeed des hubs USB 3) : claviers et souris en protocole « boot » (rapports traduits en codes PS/2
   et passés à `kbd_inject` / `mouse_inject`, répétition des touches faite par logiciel, lus par `usb_poll` à chaque
   tour de boucle) et clés USB Bulk-Only/SCSI. Démarré automatiquement après `wm_init` (il faut l'horloge) ; la
-  commande `usb` cherche les clés branchées depuis. Pas de détection du débranchement. La clé FAT32 apparaît dans `C:\USB` (fichiers chargés en mémoire, 96 Mo au plus) ;
+  commande `usb` cherche les clés branchées depuis (aussi sur les hubs). Pas de détection du débranchement. La clé FAT32 apparaît dans `C:\USB` (fichiers chargés en mémoire, 96 Mo au plus) ;
   `install.c` aiguille les écritures : `/USB/...` → clé, le reste → disque d'installation. Test : `-device qemu-xhci
   -device usb-storage` (voir docs/FEUILLE-DE-ROUTE.md). Test SATA : `qemu-system-i386 -machine q35 ...`. Le noyau et le chargeur sont copiés dans l'initrd
   (`\Systeme\noyau.elf`, `\Systeme\demarrage\`) par le Makefile pour que l'installateur les trouve.
