@@ -1974,7 +1974,7 @@ static void load(browser_t *b, const char *url_in) {
     }
     if (!net.configured) {
         error_page(b, "Pas de connexion", "Aucune connexion réseau n'est active. Vérifiez que la machine a une carte réseau "
-                   "compatible (Realtek RTL8139) et un accès DHCP.", 0);
+                   "compatible (Realtek RTL8139 ou Intel e1000) et un accès DHCP.", 0);
         strcpy(b->status, "Hors ligne");
         return;
     }
