@@ -1943,6 +1943,19 @@ static void load(browser_t *b, const char *url_in) {
     char url[512]; strncpy(url, url_in, sizeof url);
     strncpy(b->url, url, sizeof b->url);
     strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
+    if (starts(url, "fichier:")) {                       /* page HTML enregistrée sur le disque */
+        vfs_file_t *f = vfs_find(url + 8);
+        if (f && !f->is_dir && f->size < (4u << 20)) {
+            set_html(b, (const char *)f->data, f->size);
+            load_styles(w, b);                           /* les <style> de la page */
+            if (!wm_alive(w)) return;
+            strcpy(b->status, "Fichier de cet ordinateur");
+        } else {
+            error_page(b, "Fichier introuvable", "Ce fichier n'existe pas ou est trop gros pour être affiché.", 0);
+            strcpy(b->status, "Erreur");
+        }
+        return;
+    }
     if (starts(url, "btos:")) {
         static const struct { const char *url, *titre; } internes[] = {
             { HOME, "Accueil" }, { "btos:favoris", "Favoris" }, { "btos:historique", "Historique" }, { "btos:parametres", "Paramètres" } };
@@ -2171,7 +2184,7 @@ static void naviguer_un(browser_t *b, const char *input, bool push) {
     char cur_host[256] = ""; int cur_port; char cur_path[400]; bool cur_https;
     url_split(b->url, cur_host, &cur_port, cur_path, &cur_https);
     bool yt_prefix = !strnicmp(input, "yt ", 3) || !strnicmp(input, "youtube ", 8);
-    if (starts(input, "http://") || starts(input, "https://") || starts(input, "btos:")) strncpy(url, input, sizeof url);
+    if (starts(input, "http://") || starts(input, "https://") || starts(input, "btos:") || starts(input, "fichier:")) strncpy(url, input, sizeof url);
     else if (yt_prefix || ((has_space || !has_dot) && is_youtube(cur_host) && stricmp(input, "youtube"))) {   /* recherche YouTube */
         const char *q = input;
         if (yt_prefix) { while (*q && *q != ' ') q++; while (*q == ' ') q++; }

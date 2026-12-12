@@ -834,6 +834,11 @@ void open_path(const char *path, window_t *console) {
     if (!f) { wm_message_box("Fichier introuvable", path); return; }
     if (ends_with(path, ".exe")) { pe_run(path, console); return; }
     if (est_image(path)) { app_visionneuse(path); return; }
+    if (ends_with(path, ".html") || ends_with(path, ".htm")) {
+        char u[200]; snprintf(u, sizeof u, "fichier:%s", path);
+        app_browser(u);
+        return;
+    }
     app_notes(path);
 }
 

@@ -20,6 +20,7 @@ bool est_image(const char *n) { return finit_par(n, ".png") || finit_par(n, ".jp
 int icone_fichier(const vfs_file_t *f) {
     if (f->is_dir) return ICON_FOLDER;
     if (finit_par(f->name, ".exe")) return ICON_EXE;
+    if (finit_par(f->name, ".html") || finit_par(f->name, ".htm")) return ICON_BROWSER;
     if (est_image(f->name)) return ICON_IMAGE;
     if (finit_par(f->name, ".txt") || finit_par(f->name, ".md") || finit_par(f->name, ".ini")) return ICON_TEXT;
     return ICON_FILE;
