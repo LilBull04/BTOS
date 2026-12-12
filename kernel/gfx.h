@@ -4,7 +4,7 @@
 #include "font.h"
 
 typedef struct { int x, y, w, h; } rect_t;
-typedef struct { int w, h; uint32_t *px; rect_t clip; } surface_t;
+typedef struct { int w, h; uint32_t *px; rect_t clip; int nuit; /* apparence sombre pour une application claire */ } surface_t;
 
 #define RGB(r, g, b)     (0xFF000000u | ((r) << 16) | ((g) << 8) | (b))
 #define RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((r) << 16) | ((g) << 8) | (b))

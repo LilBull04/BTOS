@@ -57,7 +57,7 @@ static const char qw_hi[0x58] = {
 };
 
 bool kbd_azerty = true;
-static bool shift, caps, altgr, ctrl, ext, dead_circ, dead_trema;
+static bool shift, caps, altgr, alt, ctrl, ext, dead_circ, dead_trema;
 static int kbuf[64];
 static volatile int khead, ktail;
 
@@ -85,6 +85,10 @@ static void kbd_scancode(uint8_t sc) {
         if (sc == 0x38) { altgr = !rel; return; }
         if (sc == 0x1D) { ctrl = !rel; return; }
         if (rel) return;
+        if (ctrl && (sc == 0x4B || sc == 0x4D || sc == 0x48 || sc == 0x50)) {   /* Ctrl + flèche : placer la fenêtre */
+            kpush(sc == 0x4B ? KEY_PLACER_G : sc == 0x4D ? KEY_PLACER_D : sc == 0x48 ? KEY_PLACER_H : KEY_PLACER_B);
+            return;
+        }
         switch (sc) {
         case 0x48: kpush(KEY_UP); break;    case 0x50: kpush(KEY_DOWN); break;
         case 0x4B: kpush(KEY_LEFT); break;  case 0x4D: kpush(KEY_RIGHT); break;
@@ -96,7 +100,10 @@ static void kbd_scancode(uint8_t sc) {
     }
     if (sc == 0x2A || sc == 0x36) { shift = !rel; return; }
     if (sc == 0x1D) { ctrl = !rel; return; }
+    if (sc == 0x38) { alt = !rel; if (rel) kpush(KEY_ALT_FIN); return; }
     if (rel) return;
+    if (alt && sc == 0x0F) { kpush(KEY_ALTTAB); return; }
+    if (ctrl && sc == 0x39) { kpush(KEY_CHERCHER); return; }
     if (sc == 0x3A) { caps = !caps; return; }
     if (sc >= 0x58) return;
 
@@ -113,7 +120,7 @@ static void kbd_scancode(uint8_t sc) {
     if (!c) return;
     if (ctrl && !altgr) {                              /* raccourcis du navigateur */
         int l = c | 32;
-        if (l == 'k' || l == 't' || l == 'w' || l == 'l') { kpush(KEY_CTRL + l); return; }
+        if (l == 'k' || l == 't' || l == 'w' || l == 'l' || l == 'q') { kpush(KEY_CTRL + l); return; }
     }
     if (kbd_azerty && !altgr && sc == 0x1A) {          /* touches mortes */
         if (c == '^') { dead_circ = true; return; }

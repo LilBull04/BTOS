@@ -116,6 +116,22 @@ void set_clip(surface_t *s, rect_t r) {
 }
 void reset_clip(surface_t *s) { s->clip = (rect_t){ 0, 0, s->w, s->h }; }
 
+/* Apparence sombre des applications dessinées en clair : les surfaces pâles deviennent foncées,
+ * le texte et les traits foncés deviennent clairs ; les couleurs vives ne bougent pas. */
+static uint32_t assombrir(uint32_t c, bool ecriture) {
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, a = c >> 24;
+    int mx = r > g ? r : g, mn = r < g ? r : g;
+    if (b > mx) mx = b;
+    if (b < mn) mn = b;
+    if (mx - mn > (ecriture ? 90 : 70)) return c;
+    int l = (r * 3 + g * 6 + b) / 10;
+    if (ecriture) return l < 140 ? (c & 0xFF000000u) | 0xE8EAF6 : c;
+    if (l > 150) { int v = (255 - l) / 4; return ((uint32_t)a << 24) | ((34 + v) << 16) | ((37 + v) << 8) | (54 + v); }
+    if (l < 80 && a < 160) return ((uint32_t)a << 24) | 0xD8DCFF;
+    return c;
+}
+#define NUIT(s, c) do { if ((s)->nuit) (c) = assombrir((c), false); } while (0)
+
 uint32_t blend(uint32_t d, uint32_t s, int a) {
     if (a >= 255) return s | 0xFF000000u;
     if (a <= 0) return d;
@@ -142,6 +158,7 @@ static void span(surface_t *s, int y, int x0, int x1, uint32_t c, int a) {
 }
 
 void fill_rect(surface_t *s, int x, int y, int w, int h, uint32_t c) {
+    NUIT(s, c);
     int a = c >> 24;
     for (int j = y; j < y + h; j++) span(s, j, x, x + w, c, a);
 }
@@ -165,6 +182,7 @@ void fill_round_grad(surface_t *s, int x, int y, int w, int h, int r, uint32_t t
     if (r * 2 > h) r = h / 2;
     if (r * 2 > w) r = w / 2;
     if (y + h <= s->clip.y || y >= s->clip.y + s->clip.h || x + w <= s->clip.x || x >= s->clip.x + s->clip.w) return;
+    NUIT(s, top); NUIT(s, bot);
     for (int j = 0; j < h; j++) {
         uint32_t c = top == bot ? top : blend(top, bot, h > 1 ? j * 255 / (h - 1) : 0);
         int a = top == bot ? (int)(top >> 24) : (int)(top >> 24) + ((int)(bot >> 24) - (int)(top >> 24)) * j / (h > 1 ? h - 1 : 1);
@@ -184,6 +202,7 @@ void fill_round_grad(surface_t *s, int x, int y, int w, int h, int r, uint32_t t
 }
 
 void stroke_round(surface_t *s, int x, int y, int w, int h, int r, uint32_t c) {
+    NUIT(s, c);
     int a = c >> 24;
     if (r * 2 > h) r = h / 2;
     if (r * 2 > w) r = w / 2;
@@ -219,6 +238,7 @@ void gradient_v(surface_t *s, int x, int y, int w, int h, uint32_t t, uint32_t b
 
 void draw_line(surface_t *s, int x0, int y0, int x1, int y1, uint32_t c) {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y0 - y1 : y1 - y0;
+    NUIT(s, c);
     int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy, a = c >> 24;
     for (;;) {
         plot(s, x0, y0, c, a);
@@ -337,6 +357,7 @@ int text_width(const font_t *f, const char *s) {
 }
 
 void draw_text(surface_t *s, const font_t *f, int x, int y, const char *str, uint32_t c) {
+    if (s->nuit) c = assombrir(c, true);
     int ca = c >> 24;
     rect_t k = s->clip;
     while (*str) {

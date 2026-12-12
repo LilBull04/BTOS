@@ -6,7 +6,7 @@
 #define WIN_RADIUS 14
 
 enum { EV_DOWN, EV_UP, EV_MOVE, EV_DBLCLICK };
-enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER, ICON_REMOTE, ICON_AI, ICON_YOUTUBE, ICON_SCREEN, ICON_DISK };
+enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER, ICON_REMOTE, ICON_AI, ICON_YOUTUBE, ICON_SCREEN, ICON_DISK, ICON_REGLAGES, ICON_CALC, ICON_MONITEUR };
 
 typedef struct window window_t;
 struct window {
@@ -53,6 +53,17 @@ extern char tz_name[8];
 extern int tz_offset;
 void power_off(void);
 void reboot(void);
+
+void wm_refaire_fond(void);
+void wm_verre(surface_t *s, rect_t r, int rayon);         /* panneau translucide aux couleurs du thème */
+void wm_lancer(const char *cible);                        /* « app:... », « reg:N » ou chemin d'un fichier */
+window_t *wm_fenetre(int i);                              /* i-ème fenêtre, du fond vers l'avant ; 0 après la dernière */
+int  wm_bas_libre(void);                                  /* hauteur réservée au dock */
+const char *wm_notification(int i);                       /* dernières notifications, la plus récente d'abord */
+void wm_aujourdhui(int *an, int *mois, int *jour);
+window_t *app_reglages(int categorie);
+window_t *app_calculatrice(void);
+window_t *app_moniteur(void);
 
 /* applications intégrées (apps.c) */
 window_t *app_terminal(void);

@@ -6,6 +6,7 @@
 #include "vfs.h"
 #include "btnav.h"
 #include "btnav_logo.h"
+#include "systeme.h"
 
 #define HOME "btos:accueil"
 #define MAX_ONGLETS 10
@@ -16,12 +17,10 @@
 
 /* ================================================================ réglages, favoris, historique */
 typedef struct { char url[256], titre[96]; } lien_t;
-static struct { bool sombre, compact, anime; int accent, fond; } R = { false, false, true, 0, 0 };
+static struct { bool compact, anime; int fond; } R = { false, true, 0 };
 static lien_t favs[MAX_FAVS]; static int nfavs;
 static lien_t hist[MAX_HIST]; static int nhist;          /* perdu à l'extinction */
 
-static const uint32_t ACCENTS[] = { RGB(92, 108, 245), RGB(150, 84, 220), RGB(14, 148, 130), RGB(216, 76, 116), RGB(214, 112, 20) };
-#define NACCENTS 5
 static const char *FONDS[] = { "Aurore", "Couchant", "Océan", "Uni" };
 
 static const struct { const char *nom, *url, *lettre; uint32_t fond; } SITES[] = {
@@ -44,7 +43,7 @@ static void ajouter_lien(lien_t *l, const char *url, const char *titre) {
 
 static void enregistrer(void) {
     static char t[MAX_FAVS * 360 + 200];
-    int n = snprintf(t, sizeof t, "sombre %d\ncompact %d\nanime %d\naccent %d\nfond %d\n", R.sombre, R.compact, R.anime, R.accent, R.fond);
+    int n = snprintf(t, sizeof t, "compact %d\nanime %d\nfond %d\n", R.compact, R.anime, R.fond);
     for (int i = 0; i < nfavs && n < (int)sizeof t - 360; i++) n += snprintf(t + n, sizeof t - n, "favori %s\t%s\n", favs[i].url, favs[i].titre);
     vfs_write(CONFIG, t, n);
 }
@@ -65,10 +64,8 @@ static void lire_config(void) {
         char l[400]; int n = e - p < (int)sizeof l - 1 ? e - p : (int)sizeof l - 1;
         memcpy(l, p, n); l[n] = 0;
         int v = l[0] ? l[strlen(l) - 1] - '0' : 0;
-        if (!strncmp(l, "sombre ", 7)) R.sombre = v == 1;
-        else if (!strncmp(l, "compact ", 8)) R.compact = v == 1;
+        if (!strncmp(l, "compact ", 8)) R.compact = v == 1;
         else if (!strncmp(l, "anime ", 6)) R.anime = v == 1;
-        else if (!strncmp(l, "accent ", 7) && v >= 0 && v < NACCENTS) R.accent = v;
         else if (!strncmp(l, "fond ", 5) && v >= 0 && v < 4) R.fond = v;
         else if (!strncmp(l, "favori ", 7) && nfavs < MAX_FAVS) {
             char *tab = l + 7; while (*tab && *tab != '\t') tab++;
@@ -114,13 +111,12 @@ typedef struct coque {
 } coque_t;
 static coque_t *coques;
 
-typedef struct { uint32_t fond, panneau, carte, solide, texte, doux, ligne; } theme_t;
 static const theme_t CLAIR = { RGB(232, 234, 248), RGB(244, 245, 253), RGB(255, 255, 255), RGB(255, 255, 255),
                                RGB(22, 25, 48), RGB(100, 106, 140), RGBA(90, 100, 160, 40) };
 static const theme_t NUIT  = { RGB(13, 15, 28), RGB(24, 27, 48), RGB(34, 38, 66), RGB(27, 30, 53),
                                RGB(238, 240, 255), RGB(154, 161, 200), RGBA(160, 170, 255, 40) };
-#define TH (R.sombre ? &NUIT : &CLAIR)
-#define ACC (ACCENTS[R.accent])
+#define TH (P.sombre ? &NUIT : &CLAIR)
+#define ACC (accent())
 #define BLANC RGB(255, 255, 255)
 
 static bool dans(rect_t r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
@@ -239,7 +235,7 @@ static void logo(surface_t *s, int x, int y, int w) {
                 }
             if (!a) continue;
             unsigned cr = r / a, cg = g / a, cb = b / a;
-            if (!R.sombre) { cr = cr * 3 / 5; cg = cg * 7 / 10; cb = cb * 9 / 10; }   /* plus soutenu sur fond clair */
+            if (!P.sombre) { cr = cr * 3 / 5; cg = cg * 7 / 10; cb = cb * 9 / 10; }   /* plus soutenu sur fond clair */
             fill_rect(s, x + i, y + j, 1, 1, RGBA(cr, cg, cb, a / n));
         }
 }
@@ -445,7 +441,7 @@ static void halos(surface_t *s, rect_t r) {
             for (int i = 0; i < 3; i++) {
                 int dx = x - cx[i], dy = y - cy[i];
                 int k = 256 - (dx * dx + dy * dy) / r2;
-                if (k > 0) col = blend(col, tons[R.sombre][R.fond][i], k * k / 300);
+                if (k > 0) col = blend(col, tons[P.sombre][R.fond][i], k * k / 300);
             }
             int ww = x + 4 > r.w - bord ? r.w - bord - x : 4;
             fill_rect(s, r.x + x, r.y + y, ww, hh, col);
@@ -571,7 +567,7 @@ static int vue_parametres(coque_t *c, surface_t *s, rect_t r, int y0, int cote) 
     y += 52;
     static const struct { const char *nom; int action; } oui_non[] = {
         { "Mode sombre", A_SOMBRE }, { "Barre latérale réduite", A_COMPACT }, { "Fond animé", A_ANIME } };
-    bool etat[3] = { R.sombre, R.compact, R.anime };
+    bool etat[3] = { P.sombre, R.compact, R.anime };
     for (int i = 0; i < 3; i++, y += 52) {
         rect_t k = { x, y, l, 46 };
         fill_round(s, k.x, k.y, k.w, k.h, 14, TH->carte);
@@ -582,10 +578,10 @@ static int vue_parametres(coque_t *c, surface_t *s, rect_t r, int y0, int cote) 
     rect_t k = { x, y, l, 78 };
     fill_round(s, k.x, k.y, k.w, k.h, 14, TH->carte);
     draw_text(s, font_ui, k.x + 16, k.y + 12, "Couleur principale", TH->texte);
-    for (int i = 0; i < NACCENTS; i++) {
+    for (int i = 0; i < NB_ACCENTS; i++) {
         rect_t p = { k.x + 16 + i * 44, k.y + 38, 30, 30 };
         fill_round(s, p.x, p.y, 30, 30, 15, ACCENTS[i]);
-        if (i == R.accent) stroke_round(s, p.x - 4, p.y - 4, 38, 38, 19, TH->texte);
+        if (i == P.accent) stroke_round(s, p.x - 4, p.y - 4, 38, 38, 19, TH->texte);
         zone(c, p, A_ACCENT, i, cote);
     }
     y += 84;
@@ -624,7 +620,7 @@ static void panneau(coque_t *c, surface_t *s, rect_t r, int cote) {
         int max = haut - r.h; if (max < 0) max = 0;
         if (*d > max) { *d = max; wm_dirty(); }
     } else {
-        page_peindre(b, s, r, R.sombre);
+        page_peindre(b, s, r, P.sombre);
         if (!page_occupee(b) && !page_en_erreur(b) && page_titre(b)[0] && (!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8)))
             noter_visite(u, page_titre(b));
     }
@@ -814,7 +810,7 @@ static void executer(coque_t *c, int v) {
     else if (x.type == 3) aller(c, q);
     else switch (x.arg) {
         case C_NOUVEL: nouvel_onglet(c, HOME); break;
-        case C_SOMBRE: R.sombre = !R.sombre; enregistrer(); break;
+        case C_SOMBRE: P.sombre = !P.sombre; prefs_enregistrer(); break;
         case C_LECTURE: page_lecture(courant(c), !page_en_lecture(courant(c))); break;
         case C_DEUX: deux_pages(c); break;
         case C_CONCENTRE: c->concentre = !c->concentre; break;
@@ -867,10 +863,10 @@ static void souris(window_t *w, int ev, int x, int y) {
     case A_LECTURE: page_lecture(b, !page_en_lecture(b)); break;
     case A_DEUX: deux_pages(c); break;
     case A_CONCENTRE: c->concentre = !c->concentre; break;
-    case A_THEME: case A_SOMBRE: R.sombre = !R.sombre; enregistrer(); break;
+    case A_THEME: case A_SOMBRE: P.sombre = !P.sombre; prefs_enregistrer(); break;
     case A_COMPACT: R.compact = !R.compact; enregistrer(); break;
     case A_ANIME: R.anime = !R.anime; enregistrer(); break;
-    case A_ACCENT: R.accent = q.arg; enregistrer(); break;
+    case A_ACCENT: P.accent = q.arg; prefs_enregistrer(); break;
     case A_FOND: R.fond = q.arg; enregistrer(); break;
     case A_PANNEAU: {
         const char *u = page_url(b);

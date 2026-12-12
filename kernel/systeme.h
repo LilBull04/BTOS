@@ -1,0 +1,39 @@
+/* BTOS — préférences du système (réglages enregistrés) et fonds d'écran. */
+#pragma once
+#include "gfx.h"
+
+typedef struct {
+    bool sombre;            /* apparence sombre dans tout le système */
+    bool transparence;      /* effet de verre (le couper rend BTOS plus rapide) */
+    bool loupe;             /* le dock grossit sous le pointeur */
+    bool masquer;           /* le dock se cache tout seul */
+    bool aimant;            /* les fenêtres s'alignent sur les bords */
+    bool icones;            /* icônes sur le bureau */
+    bool h24;               /* horloge sur 24 heures */
+    bool nuit;              /* moins de bleu */
+    bool azerty;
+    int accent;             /* 0..NB_ACCENTS-1 */
+    int fond;               /* 0..NB_FONDS-1 */
+    int dock;               /* 0 petit, 1 moyen, 2 grand */
+    int luminosite;         /* 30..100 % */
+    int fuseau;             /* décalage en heures par rapport à UTC */
+} prefs_t;
+extern prefs_t P;
+
+#define NB_ACCENTS 6
+extern const uint32_t ACCENTS[NB_ACCENTS];
+extern const char *const NOMS_ACCENTS[NB_ACCENTS];
+uint32_t accent(void);
+
+/* couleurs du thème en cours */
+typedef struct { uint32_t fond, panneau, carte, solide, texte, doux, ligne; } theme_t;
+const theme_t *theme_ui(void);
+
+void prefs_lire(void);              /* au démarrage */
+void prefs_enregistrer(void);       /* et applique (clavier, fuseau) */
+
+#define VERSION "0.11 « Racines »"
+
+#define NB_FONDS 10
+extern const char *const NOMS_FONDS[NB_FONDS + 1];
+void fond_dessiner(surface_t *s, int n);       /* n'importe quelle taille (aussi pour les vignettes) */

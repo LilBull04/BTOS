@@ -6,13 +6,16 @@
 #include "net.h"
 #include "son.h"
 #include "logo.h"
+#include "systeme.h"
 
 #define LARGEUR 344
 #define HAUTEUR 392
 #define LUM_MIN 30
 
-static bool ouvert, verrou, sombre = true, nuit, regle_lum, regle_son;
-static int luminosite = 100;            /* en % */
+static bool ouvert, verrou, regle_lum, regle_son;
+#define sombre     (P.sombre)
+#define nuit       (P.nuit)
+#define luminosite (P.luminosite)
 
 /* ------------------------------------------------------------- géométrie */
 static rect_t pastille(void) { return (rect_t){ screen.w - 106, 8, 96, 30 }; }
@@ -241,7 +244,7 @@ bool reglages_clic(int x, int y) {
     if (!dans(panneau(), x, y)) { ouvert = false; return false; }
 
     if (dans(rond(0), x, y)) wm_notify("Capture d'écran : pas encore disponible.");
-    if (dans(rond(1), x, y)) { ouvert = false; app_about(); }
+    if (dans(rond(1), x, y)) { ouvert = false; app_reglages(-1); }
     if (dans(rond(2), x, y)) { ouvert = false; verrou = true; }
     if (dans(rond(3), x, y)) { ouvert = false; power_off(); }
     if (dans(barre_son(), x, y)) {
@@ -251,9 +254,9 @@ bool reglages_clic(int x, int y) {
     if (dans(barre_lum(), x, y)) { regle_lum = true; choisir_luminosite(x); }
     if (dans(tuile(0), x, y)) wm_notify(net.up ? net.card : "Aucune carte réseau détectée.");
     if (dans(tuile(1), x, y)) wm_notify("Le Bluetooth n'est pas géré par BTOS.");
-    if (dans(tuile(2), x, y)) nuit = !nuit;
-    if (dans(tuile(3), x, y)) sombre = !sombre;
-    if (dans(tuile(4), x, y)) kbd_azerty = !kbd_azerty;
+    if (dans(tuile(2), x, y)) { nuit = !nuit; prefs_enregistrer(); }
+    if (dans(tuile(3), x, y)) { sombre = !sombre; prefs_enregistrer(); }
+    if (dans(tuile(4), x, y)) { P.azerty = !P.azerty; prefs_enregistrer(); }
     if (dans(tuile(5), x, y)) net.avion = !net.avion;
     return true;
 }
@@ -271,7 +274,7 @@ bool reglages_glisser(int x, int y) {
     return luminosite != avant;
 }
 
-void reglages_relacher(void) { regle_lum = regle_son = false; }
+void reglages_relacher(void) { if (regle_lum) prefs_enregistrer(); regle_lum = regle_son = false; }
 
 bool reglages_touche(int k) {
     if (verrou) {
@@ -283,4 +286,5 @@ bool reglages_touche(int k) {
 }
 
 void reglages_fermer(void) { ouvert = false; }
+void reglages_verrouiller(void) { ouvert = false; verrou = true; }
 bool reglages_verrouille(void) { return verrou; }

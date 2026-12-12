@@ -12,4 +12,5 @@ bool reglages_glisser(int x, int y);    /* vrai s'il faut redessiner */
 void reglages_relacher(void);
 bool reglages_touche(int k);            /* vrai si la touche a été prise */
 void reglages_fermer(void);
+void reglages_verrouiller(void);
 bool reglages_verrouille(void);
