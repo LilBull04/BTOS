@@ -11,7 +11,7 @@ static void ecrire32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v
 static uint32_t lire32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 /* enregistre l'image dans /Images ; renvoie faux s'il n'y a pas assez de place */
-bool capture_enregistrer(const surface_t *s) {
+bool image_enregistrer(const surface_t *s, const char *nom) {
     int w = s->w, h = s->h, ligne = (w * 3 + 3) & ~3;
     uint32_t taille = 54 + (uint32_t)ligne * h;
     size_t libre = heap_total() - heap_used();
@@ -30,10 +30,11 @@ bool capture_enregistrer(const surface_t *s) {
     }
     char chemin[128];
     vfs_mkdir("/Images");
-    nom_libre("/Images", "Capture.bmp", chemin, sizeof chemin);
+    nom_libre("/Images", nom, chemin, sizeof chemin);
     bool ok = vfs_write(chemin, b, taille) != 0;
     kfree(b);
-    if (ok) { char m[160]; snprintf(m, sizeof m, "Capture enregistrée : %s", chemin); wm_notify(m); }
+    if (ok) { char m[160]; snprintf(m, sizeof m, "Image enregistrée : %s", chemin); wm_notify(m); }
+    else wm_notify("Impossible d'enregistrer l'image.");
     return ok;
 }
 

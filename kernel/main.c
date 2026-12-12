@@ -6,6 +6,9 @@
 #include "son.h"
 #include "acpi.h"
 #include "pagination.h"
+#include "logo.h"
+#include "gfx.h"
+#include "creation.h"
 
 extern uint8_t kernel_end[];
 
@@ -29,6 +32,16 @@ static void zone_tas(const multiboot_info_t *mb, uintptr_t libre, uintptr_t *deb
         if (f > 0x40000000) f = 0x40000000;
         if (f > d && f - d > meilleur) { meilleur = (uintptr_t)(f - d); *debut = (uintptr_t)d; *fin = (uintptr_t)f; }
     }
+}
+
+/* écran de démarrage : le logo et une barre qui avance */
+static void demarrage(int pourcent) {
+    fill_rect(&screen, 0, 0, screen.w, screen.h, RGB(10, 12, 24));
+    logo_dessiner(&screen, screen.w / 2 - 90, screen.h / 2 - 150, 180);
+    int l = 220, x = (screen.w - l) / 2, y = screen.h / 2 + 90;
+    fill_round(&screen, x, y, l, 6, 3, RGB(40, 44, 70));
+    fill_round(&screen, x, y, l * pourcent / 100 < 6 ? 6 : l * pourcent / 100, 6, 3, RGB(120, 170, 255));
+    gfx_present();
 }
 
 void kmain(uint32_t magic, multiboot_info_t *mb) {
@@ -59,16 +72,22 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     if (initrd) vfs_init(initrd, initrd_len);
     storage_init(initrd, initrd_len);           /* C:\ enregistré sur disque si BTOS y est installé */
     gfx_init(mb);
+    demarrage(20);
 
     timer_init();
     kbd_init();
     mouse_init();
     __asm__ volatile("sti");
 
+    demarrage(45);
     net_init();
+    demarrage(70);
     int son = snd_init();
     kprintf(son == 2 ? "Son : Intel HD Audio\n" : son ? "Son : AC97\n" : "Son : aucune carte\n");
+    demarrage(90);
     wm_init();
+    static const int carillon[] = { 523, 659, 784, 1047, 0 };
+    son_notes(carillon, 130);
     disk_scan_usb();                            /* USB : claviers, souris et clés (après sti : il faut l'horloge) */
     wm_add_idle(usb_poll);
     net_idle = wm_pump;

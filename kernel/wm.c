@@ -10,6 +10,7 @@
 #include "systeme.h"
 #include "surcouches.h"
 #include "images.h"
+#include "creation.h"
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
@@ -271,6 +272,25 @@ static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
         fill_circle(s, x + u * 74 / 100, y + u * 56 / 100, u * 5 / 100 + 1, RGB(30, 160, 100));
         break;
     }
+    case ICON_DESSIN: {                      /* palette et pinceau */
+        icon_base(s, x, y, sz, RGB(255, 236, 190), RGB(244, 196, 120));
+        fill_round(s, x + u * 12 / 100, y + u * 24 / 100, u * 66 / 100, u * 56 / 100, u * 28 / 100, RGB(255, 252, 244));
+        fill_circle(s, x + u * 28 / 100, y + u * 42 / 100, u * 7 / 100 + 1, RGB(226, 60, 60));
+        fill_circle(s, x + u * 46 / 100, y + u * 36 / 100, u * 7 / 100 + 1, RGB(50, 110, 240));
+        fill_circle(s, x + u * 30 / 100, y + u * 62 / 100, u * 7 / 100 + 1, RGB(46, 170, 80));
+        brush(s, x + u * 52 / 100, y + u * 68 / 100, x + u * 86 / 100, y + u * 18 / 100, lw, RGB(120, 80, 50));
+        fill_circle(s, x + u * 52 / 100, y + u * 68 / 100, u * 6 / 100 + 1, RGB(60, 50, 60));
+        break;
+    }
+    case ICON_HORLOGE: {
+        icon_base(s, x, y, sz, RGB(48, 50, 66), RGB(16, 18, 28));
+        int cx = x + u / 2, cy = y + u / 2;
+        fill_circle(s, cx, cy, u * 36 / 100, RGB(250, 251, 255));
+        brush(s, cx, cy, cx, cy - u * 24 / 100, lw, RGB(20, 22, 34));
+        brush(s, cx, cy, cx + u * 18 / 100, cy + u * 8 / 100, lw, RGB(20, 22, 34));
+        fill_circle(s, cx, cy, u * 5 / 100 + 1, RGB(240, 140, 30));
+        break;
+    }
     case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
         icon_base(s, x, y, sz, RGB(44, 54, 104), RGB(14, 18, 44));
         logo_dessiner(s, x, y, sz);
@@ -452,7 +472,8 @@ static void paint_window(window_t *w) {
     set_clip(&screen, c);
     /* les applications qui suivent elles-mêmes le thème ne sont pas retouchées */
     screen.nuit = P.sombre && w->icon != ICON_BROWSER && w->icon != ICON_YOUTUBE && w->icon != ICON_REMOTE
-                  && w->icon != ICON_REGLAGES && w->icon != ICON_CALC && w->icon != ICON_MONITEUR;
+                  && w->icon != ICON_REGLAGES && w->icon != ICON_CALC && w->icon != ICON_MONITEUR
+                  && w->icon != ICON_FILES && w->icon != ICON_JEUX && w->icon != ICON_DESSIN && w->icon != ICON_HORLOGE && w->icon != ICON_IMAGE;
     if (w->paint) w->paint(w, &screen, c);
     screen.nuit = 0;
     reset_clip(&screen);
@@ -506,6 +527,8 @@ void wm_lancer(const char *t) {
     else if (!strcmp(t, "app:calc")) app_calculatrice();
     else if (!strcmp(t, "app:moniteur")) app_moniteur();
     else if (!strcmp(t, "app:jeux")) app_jeux();
+    else if (!strcmp(t, "app:dessin")) app_dessin();
+    else if (!strcmp(t, "app:horloge")) app_horloge();
     else if (!strcmp(t, "app:images")) { vfs_mkdir("/Images"); app_files("/Images"); }
     else if (!strcmp(t, "app:capture")) wm_capturer();
     else {
@@ -775,7 +798,7 @@ static void redraw(void) {
     reglages_dessiner(&screen, wall_blur);
     if (capture_demandee) {                                  /* sans curseur, avant luminosité et mode nuit */
         capture_demandee = false;
-        if (!capture_enregistrer(&screen)) wm_notify("Pas assez de mémoire pour la capture.");
+        image_enregistrer(&screen, "Capture.bmp");
         dirty = true;
     }
     if (!reglages_verrouille()) paint_notif();
@@ -840,7 +863,7 @@ static void on_down(int x, int y, bool dbl) {
         return;
     }
     if (widgets_visibles()) {
-        if (in(widget_heure(), x, y)) { if (dbl) app_reglages(6); return; }
+        if (in(widget_heure(), x, y)) { if (dbl) app_horloge(); return; }
         if (in(widget_agenda(), x, y)) { sur_calendrier_basculer(clock_rect()); return; }
         if (in(widget_memoire(), x, y)) { if (dbl) app_moniteur(); return; }
     }
@@ -1001,6 +1024,7 @@ void wm_pump(void) {
 
 void wm_init(void) {
     prefs_lire();
+    horloge_demarrer();
     wm_refaire_fond();
     mx = screen.w / 2; my = screen.h / 2;
 }
