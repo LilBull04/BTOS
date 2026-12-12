@@ -2,6 +2,7 @@
 #include "wm.h"
 #include "vfs.h"
 #include "net.h"
+#include "son.h"
 
 extern uint8_t kernel_end[];
 
@@ -35,6 +36,8 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     __asm__ volatile("sti");
 
     net_init();
+    int son = snd_init();
+    kprintf(son == 2 ? "Son : Intel HD Audio\n" : son ? "Son : AC97\n" : "Son : aucune carte\n");
     wm_init();
     net_idle = wm_pump;
     wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");
