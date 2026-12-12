@@ -130,7 +130,9 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
             zone(g, p, A_ACCENT, i, 0);
         }
         y += 90;
+        y += ligne_bascule(g, s, x, y, l, "Thème automatique", "Sombre de 19 h à 7 h", &P.auto_theme);
         y += ligne_bascule(g, s, x, y, l, "Effet de verre", "Le couper rend BTOS plus rapide", &P.transparence);
+        y += ligne_bascule(g, s, x, y, l, "Ne pas déranger", "Les notifications restent dans le calendrier", &P.silence);
         break;
     }
     case C_FOND: {
@@ -159,7 +161,7 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
     }
     case C_DOCK: {
         carte(s, (rect_t){ x, y, l, 76 });
-        texte(s, x + 14, y + 10, "Taille du Dock", T->texte);
+        texte(s, x + 14, y + 10, "Taille du Dock (clic droit sur une icône pour la garder ou la retirer)", T->texte);
         static const char *t[3] = { "Petit", "Moyen", "Grand" };
         for (int i = 0; i < 3; i++) choix_pastille(g, s, (rect_t){ x + 14 + i * 96, y + 36, 88, 30 }, t[i], P.dock == i, A_DOCK, i);
         y += 84;
@@ -173,6 +175,7 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
     case C_ECRAN: {
         y += glissiere(g, s, x, y, l, "Luminosité", P.luminosite, A_LUMIERE);
         y += ligne_bascule(g, s, x, y, l, "Mode nuit", "Moins de lumière bleue le soir", &P.nuit);
+        y += ligne_bascule(g, s, x, y, l, "Mode nuit automatique", "De 21 h à 7 h", &P.auto_nuit);
         int n = 0; while (screen_modes[n][0]) n++;
         int col = l >= 460 ? 4 : 3, lb = (l - 28 - (col - 1) * 8) / col;
         carte(s, (rect_t){ x, y, l, 40 + ((n + col - 1) / col) * 38 });

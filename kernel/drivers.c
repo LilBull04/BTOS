@@ -89,6 +89,7 @@ static void kbd_scancode(uint8_t sc) {
             kpush(sc == 0x4B ? KEY_PLACER_G : sc == 0x4D ? KEY_PLACER_D : sc == 0x48 ? KEY_PLACER_H : KEY_PLACER_B);
             return;
         }
+        if (sc == 0x30 || sc == 0x2E || sc == 0x20) { kpush(sc == 0x30 ? KEY_VOL_PLUS : sc == 0x2E ? KEY_VOL_MOINS : KEY_MUET); return; }
         if (sc == 0x37) { kpush(KEY_CAPTURE); return; }                       /* Impr. écran */
         switch (sc) {
         case 0x48: kpush(KEY_UP); break;    case 0x50: kpush(KEY_DOWN); break;

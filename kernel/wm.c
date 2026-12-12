@@ -13,6 +13,7 @@
 #include "fichiers.h"
 #include "creation.h"
 #include "agenda.h"
+#include "son.h"
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
@@ -542,16 +543,27 @@ static launcher_t bureau_element(int i) {
     if (!f) return (launcher_t){ "", ICON_FILE, "" };
     return (launcher_t){ vfs_basename(f->name), icone_fichier(f), f->name };
 }
-static const launcher_t pinned[] = {
-    { "Terminal", ICON_TERMINAL, "app:terminal" },
-    { "BTNav", ICON_BROWSER, "app:browser" },
-    { "YouTube", ICON_YOUTUBE, "app:youtube" },
-    { "BTIA", ICON_AI, "app:ai" },
-    { "Fichiers", ICON_FILES, "app:files" },
-    { "Bloc-notes", ICON_NOTES, "app:notes" },
-    { "Réglages", ICON_REGLAGES, "app:reglages" },
+/* tout ce qui peut être gardé dans le dock ; P.epingles dit lesquels le sont (dans cet ordre) */
+static const launcher_t dockables[] = {
+    { "Terminal", ICON_TERMINAL, "app:terminal" },   { "BTNav", ICON_BROWSER, "app:browser" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },      { "BTIA", ICON_AI, "app:ai" },
+    { "Fichiers", ICON_FILES, "app:files" },         { "Bloc-notes", ICON_NOTES, "app:notes" },
+    { "Réglages", ICON_REGLAGES, "app:reglages" },   { "Calculatrice", ICON_CALC, "app:calc" },
+    { "Jeux", ICON_JEUX, "app:jeux" },               { "Dessin", ICON_DESSIN, "app:dessin" },
+    { "Horloge", ICON_HORLOGE, "app:horloge" },      { "Agenda", ICON_AGENDA, "app:agenda" },
+    { "Activité", ICON_MONITEUR, "app:moniteur" },
 };
-#define NPIN 7
+#define NDOCKABLE (int)(sizeof dockables / sizeof *dockables)
+static launcher_t pinned[NDOCKABLE];
+static int NPIN;
+static void epingler(void) {
+    NPIN = 0;
+    for (int i = 0; i < NDOCKABLE; i++) if (P.epingles & (1 << i)) pinned[NPIN++] = dockables[i];
+}
+static int dockable_de(int icone) {
+    for (int i = 0; i < NDOCKABLE; i++) if (dockables[i].icon == icone) return i;
+    return -1;
+}
 
 void wm_lancer(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -597,7 +609,7 @@ static rect_t desk_rect(int i) {
 
 /* éléments du dock : 0 = menu, 1..NPIN = épinglés, puis fenêtres non épinglées */
 #define DOCK_GAP 8
-#define DOCK_MAX (1 + NPIN + 16)
+#define DOCK_MAX (1 + 13 + 16)
 static window_t *dock_extra[16]; static int ndock_extra;
 static rect_t dock_r, dock_i[DOCK_MAX];
 
@@ -611,6 +623,7 @@ static int dock_taille(void) { return P.dock == 0 ? 36 : P.dock == 1 ? 46 : 56; 
 
 /* place les icônes ; sous le pointeur elles grossissent (et poussent leurs voisines) */
 static void dock_calculer(void) {
+    epingler();
     ndock_extra = 0;
     int place = (screen.w - 190) / (dock_taille() + DOCK_GAP) - 1 - NPIN;
     for (window_t *t = windows; t && ndock_extra < 16 && ndock_extra < place; t = t->next)
@@ -770,7 +783,7 @@ static void paint_dock(void) {
             if (running) fill_circle(&screen, r.x + r.w / 2, d.y + d.h - 4, active ? 3 : 2, active ? accent() : T->doux);
         }
         /* séparateurs */
-        fill_rect(&screen, dock_i[1].x - 11, d.y + 14, 1, d.h - 28, T->ligne);
+        if (NPIN + ndock_extra) fill_rect(&screen, dock_i[1].x - 11, d.y + 14, 1, d.h - 28, T->ligne);
         if (ndock_extra) fill_rect(&screen, dock_i[1 + NPIN].x - 11, d.y + 14, 1, d.h - 28, T->ligne);
         if (!sur_ouverte() && hover_dock >= 0 && hover_dock < 1 + NPIN + ndock_extra) {     /* nom au-dessus de l'icône */
             const char *nom = hover_dock == 0 ? "Menu" : hover_dock <= NPIN ? pinned[hover_dock - 1].label : dock_extra[hover_dock - 1 - NPIN]->title;
@@ -842,7 +855,7 @@ static void paint_notif(void) {
 #define NHISTO 6
 static char histo[NHISTO][128]; static int nhisto;
 void wm_notify(const char *text) {
-    strncpy(notif, text, sizeof notif - 1);
+    if (!P.silence) strncpy(notif, text, sizeof notif - 1);
     memmove(histo[1], histo[0], sizeof histo[0] * (NHISTO - 1));
     strncpy(histo[0], text, sizeof histo[0] - 1);
     if (nhisto < NHISTO) nhisto++;
@@ -1033,8 +1046,24 @@ static void on_down(int x, int y, bool dbl) {
 }
 
 static void on_droit(int x, int y) {
-    if (reglages_verrouille() || in(dock_rect(), x, y)) return;
+    if (reglages_verrouille()) return;
     if (nvue) { vue_fermer(); return; }
+    if (in(dock_rect(), x, y)) {                           /* clic droit sur une icône du dock */
+        for (int i = 1; i < 1 + NPIN + ndock_extra; i++) {
+            if (!in(dock_item(i), x, y)) continue;
+            window_t *f = 0;
+            int icone;
+            if (i <= NPIN) {
+                icone = pinned[i - 1].icon;
+                for (window_t *t = windows; t; t = t->next) if (pinned_for(t) == i - 1) f = t;
+            } else { f = dock_extra[i - 1 - NPIN]; icone = f->icon; }
+            int d = dockable_de(icone);
+            reglages_fermer();
+            sur_droit_dock(x, y, d, d >= 0 && (P.epingles & (1 << d)), d >= 0 ? dockables[d].target : "", f);
+            return;
+        }
+        return;
+    }
     window_t *f = window_at(x, y);
     if (f) {
         sur_fermer();
@@ -1167,6 +1196,18 @@ void wm_pump(void) {
         if (nvue && (k == 27 || k == KEY_VUE)) vue_fermer();
         else if (k == KEY_VUE) wm_vue_ensemble();
         else if (nvue) { }
+        else if (k == KEY_VOL_PLUS || k == KEY_VOL_MOINS || k == KEY_MUET) {
+            static int avant_muet = 60;
+            if (!snd_present()) wm_notify("Aucune carte son détectée.");
+            else {
+                int v = snd_volume();
+                if (k == KEY_MUET) { if (v) { avant_muet = v; v = 0; } else v = avant_muet; }
+                else v += k == KEY_VOL_PLUS ? 10 : -10;
+                snd_set_volume(v < 0 ? 0 : v > 100 ? 100 : v);
+                char m[40]; snprintf(m, sizeof m, "Volume : %d %%", snd_volume());
+                wm_notify(m);
+            }
+        }
         else if (k == KEY_CAPTURE) wm_capturer();
         else if (k == KEY_SUPER) { sur_menu_basculer(); reglages_fermer(); }
         else if (sur_touche(k)) { }
@@ -1197,6 +1238,14 @@ void wm_pump(void) {
         last_rtc = ticks;
         rtc_time_t t; rtc_read(&t);
         if (t.min != last_minute) { last_minute = t.min; dirty = true; }
+        /* on n'agit qu'au changement de tranche : un choix fait à la main tient jusqu'à la suivante */
+        static int tranche_theme = -1, tranche_nuit = -1;
+        rtc_time_t l; local_time(&l);
+        int sombre = l.hour >= 19 || l.hour < 7, nuit = l.hour >= 21 || l.hour < 7;
+        if (!P.auto_theme) tranche_theme = -1;
+        else if (sombre != tranche_theme) { tranche_theme = sombre; P.sombre = sombre; prefs_enregistrer(); }
+        if (!P.auto_nuit) tranche_nuit = -1;
+        else if (nuit != tranche_nuit) { tranche_nuit = nuit; P.nuit = nuit; prefs_enregistrer(); }
     }
     if (notif[0] && (int32_t)(ticks - notif_until) > 0) dirty = true;
 

@@ -172,8 +172,10 @@ static const appli_t CTX_FICHIER[] = {
     { "Voir dans Fichiers", ICON_FILES, "/Bureau" },
 };
 static char ctx_chemin[128];                   /* vide : menu du bureau */
-static const appli_t *ctx(void) { return ctx_chemin[0] ? CTX_FICHIER : CTX; }
-static int nctx(void) { return ctx_chemin[0] ? 3 : 8; }
+static appli_t ctx_dock[3]; static int nctx_dock;        /* menu d'une icône du dock */
+static int dock_rang; static char dock_cible[32]; static window_t *dock_fenetre;
+static const appli_t *ctx(void) { return nctx_dock ? ctx_dock : ctx_chemin[0] ? CTX_FICHIER : CTX; }
+static int nctx(void) { return nctx_dock ? nctx_dock : ctx_chemin[0] ? 3 : 8; }
 static rect_t ctx_rect(void) {
     int x = cx, y = cy, l = 250, h = 12 + nctx() * 34;
     if (x + l > screen.w - 4) x = screen.w - 4 - l;
@@ -347,6 +349,9 @@ bool sur_clic(int x, int y) {
             if (!strcmp(c, "ctx:recherche")) recherche_ouvrir();
             else if (!strcmp(c, "ctx:ouvrir")) wm_lancer(ctx_chemin);
             else if (!strcmp(c, "ctx:jeter")) { jeter(ctx_chemin); wm_dirty(); }
+            else if (!strcmp(c, "dock:ouvrir")) { if (dock_fenetre && wm_alive(dock_fenetre)) wm_focus(dock_fenetre); else wm_lancer(dock_cible); }
+            else if (!strcmp(c, "dock:epingle")) { P.epingles ^= 1 << dock_rang; prefs_enregistrer(); }
+            else if (!strcmp(c, "dock:fermer")) { if (dock_fenetre && wm_alive(dock_fenetre)) wm_close(dock_fenetre); }
             else wm_lancer(c);
         }
         return true;
@@ -361,7 +366,18 @@ bool sur_clic(int x, int y) {
     return false;
 }
 
-void sur_droit(int x, int y) { ctx_chemin[0] = 0; cx = x; cy = y; ouvert = O_CONTEXTE; choix = -1; }
+void sur_droit_dock(int x, int y, int rang, bool epingle, const char *cible, struct window *fenetre);
+void sur_droit(int x, int y) { nctx_dock = 0; ctx_chemin[0] = 0; cx = x; cy = y; ouvert = O_CONTEXTE; choix = -1; }
+void sur_droit_dock(int x, int y, int rang, bool epingle, const char *cible, struct window *fenetre) {
+    sur_droit(x, y);
+    dock_rang = rang;
+    dock_fenetre = fenetre;
+    strncpy(dock_cible, cible, sizeof dock_cible - 1);
+    if (fenetre || *cible) ctx_dock[nctx_dock++] = (appli_t){ fenetre ? "Afficher" : "Ouvrir", ICON_FOLDER, "dock:ouvrir" };
+    if (rang >= 0) ctx_dock[nctx_dock++] = (appli_t){ epingle ? "Retirer du Dock" : "Garder dans le Dock", ICON_DISK, "dock:epingle" };
+    if (fenetre) ctx_dock[nctx_dock++] = (appli_t){ "Fermer", ICON_CORBEILLE, "dock:fermer" };
+    if (!nctx_dock) ouvert = O_RIEN;
+}
 void sur_droit_fichier(int x, int y, const char *chemin) {
     sur_droit(x, y);
     strncpy(ctx_chemin, chemin, sizeof ctx_chemin - 1);
