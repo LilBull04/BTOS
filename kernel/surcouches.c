@@ -28,8 +28,9 @@ static const appli_t APPS[] = {
     { "Installer", ICON_DISK, "app:installer" },   
     { "Images", ICON_IMAGE, "app:images" },         { "Capture", ICON_SCREEN, "app:capture" },
     { "Jeux", ICON_JEUX, "app:jeux" },              { "Dessin", ICON_DESSIN, "app:dessin" },
-    { "Horloge", ICON_HORLOGE, "app:horloge" },     { "Corbeille", ICON_CORBEILLE, "/Corbeille" },
-    { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" }, { "À propos", ICON_ABOUT, "app:about" },
+    { "Horloge", ICON_HORLOGE, "app:horloge" },     { "Agenda", ICON_AGENDA, "app:agenda" },
+    { "Corbeille", ICON_CORBEILLE, "/Corbeille" },
+    { "À propos", ICON_ABOUT, "app:about" },
 };
 #define NAPPS (int)(sizeof APPS / sizeof *APPS)
 

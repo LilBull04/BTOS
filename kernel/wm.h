@@ -6,7 +6,7 @@
 #define WIN_RADIUS 14
 
 enum { EV_DOWN, EV_UP, EV_MOVE, EV_DBLCLICK, EV_DROIT };
-enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER, ICON_REMOTE, ICON_AI, ICON_YOUTUBE, ICON_SCREEN, ICON_DISK, ICON_REGLAGES, ICON_CALC, ICON_MONITEUR, ICON_IMAGE, ICON_CORBEILLE, ICON_JEUX, ICON_DESSIN, ICON_HORLOGE };
+enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER, ICON_REMOTE, ICON_AI, ICON_YOUTUBE, ICON_SCREEN, ICON_DISK, ICON_REGLAGES, ICON_CALC, ICON_MONITEUR, ICON_IMAGE, ICON_CORBEILLE, ICON_JEUX, ICON_DESSIN, ICON_HORLOGE, ICON_AGENDA };
 
 typedef struct window window_t;
 struct window {
@@ -67,6 +67,8 @@ window_t *app_moniteur(void);
 window_t *app_jeux(void);
 window_t *app_dessin(void);
 window_t *app_horloge(void);
+window_t *app_agenda(void);
+int  wm_charge(void);                                     /* processeur occupé, en % (dernière seconde) */
 window_t *app_visionneuse(const char *chemin);
 void wm_vue_ensemble(void);                               /* toutes les fenêtres en miniatures */
 void wm_capturer(void);                                   /* capture d'écran à la prochaine image */

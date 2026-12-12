@@ -222,7 +222,7 @@ window_t *app_calculatrice(void) {
 
 /* ================================================================ moniteur d'activité */
 #define HIST 90
-typedef struct { uint8_t mem[HIST]; int survol; } moni_t;
+typedef struct { uint8_t mem[HIST], cpu[HIST]; int survol; } moni_t;
 static window_t *moniteur;
 static moni_t *mesures;
 
@@ -231,6 +231,8 @@ static void moni_mesurer(void) {
     if (!moniteur || !wm_alive(moniteur) || ticks - dernier < 100) return;
     dernier = ticks;
     memmove(mesures->mem, mesures->mem + 1, HIST - 1);
+    memmove(mesures->cpu, mesures->cpu + 1, HIST - 1);
+    mesures->cpu[HIST - 1] = wm_charge();
     size_t total = heap_total();
     mesures->mem[HIST - 1] = total ? (heap_used() >> 10) * 100 / (total >> 10) : 0;
     if (!moniteur->minimized) wm_dirty();
@@ -241,16 +243,25 @@ static void moni_peindre(window_t *w, surface_t *s, rect_t c) {
     fill_round(s, c.x, c.y, c.w, c.h, 10, T->fond);
     char t[96];
     rect_t g = { c.x + 12, c.y + 12, c.w - 24, 110 };
-    fill_round(s, g.x, g.y, g.w, g.h, 12, T->carte);
-    snprintf(t, sizeof t, "Mémoire : %u Mo sur %u Mo", (unsigned)(heap_used() >> 20), (unsigned)(heap_total() >> 20));
-    draw_text(s, font_bold, g.x + 12, g.y + 8, t, T->texte);
-    int gx = g.x + 12, gw = g.w - 24, gy = g.y + 34, gh = 64;
-    fill_rect(s, gx, gy + gh, gw, 1, T->ligne);
-    for (int i = 0; i < gw; i++) {
-        int v = mesures->mem[i * HIST / gw], h = v * gh / 100;
-        if (v && !h) h = 1;
-        fill_rect(s, gx + i, gy + gh - h, 1, h, (accent() & 0xFFFFFF) | 0x70000000u);
-        fill_rect(s, gx + i, gy + gh - h, 1, 2, accent());
+    for (int q = 0; q < 2; q++) {                             /* processeur à gauche, mémoire à droite */
+        int lg = (g.w - 10) / 2, x0 = g.x + q * (lg + 10);
+        fill_round(s, x0, g.y, lg, g.h, 12, T->carte);
+        if (!q) snprintf(t, sizeof t, "Processeur : %d %%", wm_charge());
+        else snprintf(t, sizeof t, "Mémoire : %u Mo", (unsigned)(heap_used() >> 20));
+        draw_text(s, font_bold, x0 + 12, g.y + 8, t, T->texte);
+        uint32_t col = q ? accent() : RGB(30, 170, 110);
+        int gx = x0 + 12, gw = lg - 24, gy = g.y + 34, gh = 64;
+        fill_rect(s, gx, gy + gh, gw, 1, T->ligne);
+        int haut = 1;                                          /* la mémoire s'affiche à son échelle */
+        if (q) for (int i = 0; i < HIST; i++) if (mesures->mem[i] > haut) haut = mesures->mem[i];
+        int plein = q ? haut * 3 / 2 + 2 : 100;
+        for (int i = 0; i < gw; i++) {
+            int v = q ? mesures->mem[i * HIST / gw] : mesures->cpu[i * HIST / gw], h = v * gh / plein;
+            if (h > gh) h = gh;
+            if (v && !h) h = 1;
+            fill_rect(s, gx + i, gy + gh - h, 1, h, (col & 0xFFFFFF) | 0x70000000u);
+            fill_rect(s, gx + i, gy + gh - h, 1, 2, col);
+        }
     }
     int y = g.y + g.h + 14;
     draw_text(s, font_bold, c.x + 14, y, "Fenêtres ouvertes", T->texte);

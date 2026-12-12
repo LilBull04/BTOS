@@ -9,6 +9,7 @@
 #include "logo.h"
 #include "gfx.h"
 #include "creation.h"
+#include "agenda.h"
 
 extern uint8_t kernel_end[];
 
@@ -92,5 +93,11 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     wm_add_idle(usb_poll);
     net_idle = wm_pump;
     wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");
+    {                                               /* rappel de l'agenda du jour */
+        int an, mois, jour;
+        wm_aujourdhui(&an, &mois, &jour);
+        const char *ev = agenda_premier(an, mois, jour);
+        if (ev) { char t[120]; snprintf(t, sizeof t, "Aujourd'hui : %s", ev); wm_notify(t); }
+    }
     wm_run();
 }

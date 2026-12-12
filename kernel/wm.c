@@ -12,6 +12,7 @@
 #include "images.h"
 #include "fichiers.h"
 #include "creation.h"
+#include "agenda.h"
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
@@ -22,6 +23,9 @@ static bool dirty = true;
 static bool dock_cache = true;     /* masquage automatique : le dock est rentré */
 static bool capture_demandee;
 static uint32_t derniere_action;
+static uint32_t repos, debut_mesure;
+static int charge;
+int wm_charge(void) { return charge; }
 static int aimant;                /* zone visée pendant qu'on déplace une fenêtre */
 static int last_minute = -1;
 
@@ -294,6 +298,16 @@ static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
         fill_circle(s, cx, cy, u * 5 / 100 + 1, RGB(240, 140, 30));
         break;
     }
+    case ICON_AGENDA: {                      /* page de calendrier */
+        icon_base(s, x, y, sz, RGB(255, 255, 255), RGB(228, 232, 244));
+        fill_round(s, x + 1, y + 1, sz - 2, u * 30 / 100, sz * 26 / 100, RGB(230, 70, 70));
+        fill_rect(s, x + 1, y + u * 18 / 100, sz - 2, u * 13 / 100, RGB(230, 70, 70));
+        for (int l = 0; l < 3; l++)
+            for (int k = 0; k < 4; k++)
+                fill_round(s, x + u * (16 + k * 19) / 100, y + u * (42 + l * 16) / 100, u * 11 / 100 + 1, u * 9 / 100 + 1, 2,
+                           l == 1 && k == 2 ? RGB(230, 70, 70) : RGB(150, 156, 180));
+        break;
+    }
     case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
         icon_base(s, x, y, sz, RGB(44, 54, 104), RGB(14, 18, 44));
         logo_dessiner(s, x, y, sz);
@@ -481,7 +495,7 @@ static void paint_window(window_t *w) {
     /* les applications qui suivent elles-mêmes le thème ne sont pas retouchées */
     screen.nuit = P.sombre && w->icon != ICON_BROWSER && w->icon != ICON_YOUTUBE && w->icon != ICON_REMOTE
                   && w->icon != ICON_REGLAGES && w->icon != ICON_CALC && w->icon != ICON_MONITEUR
-                  && w->icon != ICON_FILES && w->icon != ICON_JEUX && w->icon != ICON_DESSIN && w->icon != ICON_HORLOGE && w->icon != ICON_IMAGE;
+                  && w->icon != ICON_FILES && w->icon != ICON_JEUX && w->icon != ICON_DESSIN && w->icon != ICON_HORLOGE && w->icon != ICON_IMAGE && w->icon != ICON_AGENDA;
     if (w->paint) w->paint(w, &screen, c);
     screen.nuit = 0;
     reset_clip(&screen);
@@ -566,6 +580,7 @@ void wm_lancer(const char *t) {
         dirty = true;
     }
     else if (!strcmp(t, "app:horloge")) app_horloge();
+    else if (!strcmp(t, "app:agenda")) app_agenda();
     else if (!strcmp(t, "app:images")) { vfs_mkdir("/Images"); app_files("/Images"); }
     else if (!strcmp(t, "app:capture")) wm_capturer();
     else {
@@ -708,12 +723,20 @@ static void paint_widgets(void) {
     static const int longueur[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     int nb = longueur[t.month - 1] + (t.month == 2 && t.year % 4 == 0);
     int debut = (weekday(t.year, t.month, 1) + 6) % 7;
+    uint32_t marques = agenda_jours(t.year, t.month);
     for (int d = 1; d <= nb; d++) {
         int k = debut + d - 1;
         rect_t c = { r.x + 10 + (k % 7) * 29, r.y + 38 + (k / 7) * 25, 29, 23 };
         if (d == t.day) fill_round(&screen, c.x + 3, c.y, 23, 23, 11, accent());
         snprintf(b, sizeof b, "%d", d);
         draw_text_center(&screen, font_ui, c, b, d == t.day ? RGB(255, 255, 255) : k % 7 >= 5 ? T->doux : T->texte);
+        if (marques & (1u << (d - 1))) fill_circle(&screen, c.x + 24, c.y + 4, 3, RGB(230, 110, 60));
+    }
+    const char *ev = agenda_premier(t.year, t.month, t.day);
+    if (ev) {
+        set_clip(&screen, (rect_t){ r.x + 12, r.y + 168, r.w - 24, 24 });
+        draw_text(&screen, font_ui, r.x + 16, r.y + 170, ev, accent());
+        reset_clip(&screen);
     }
 
     r = widget_memoire();
@@ -998,7 +1021,7 @@ static void on_down(int x, int y, bool dbl) {
     }
     if (widgets_visibles()) {
         if (in(widget_heure(), x, y)) { if (dbl) app_horloge(); return; }
-        if (in(widget_agenda(), x, y)) { sur_calendrier_basculer(clock_rect()); return; }
+        if (in(widget_agenda(), x, y)) { if (dbl) app_agenda(); return; }
         if (in(widget_memoire(), x, y)) { if (dbl) app_moniteur(); return; }
     }
     sel_desk = -1;
@@ -1179,7 +1202,15 @@ void wm_pump(void) {
 
     if (dirty) redraw();
     else if (moved) move_cursor();
+    uint32_t avant = ticks;
     __asm__ volatile("sti; hlt");
+    repos += ticks - avant;                  /* battements d'horloge passés à attendre */
+    if (ticks - debut_mesure >= 100) {
+        uint32_t total = ticks - debut_mesure;
+        charge = repos >= total ? 0 : (int)((total - repos) * 100 / total);
+        debut_mesure = ticks;
+        repos = 0;
+    }
 }
 
 void wm_init(void) {
