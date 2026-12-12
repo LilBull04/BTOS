@@ -3,6 +3,7 @@
 #include "wm.h"
 #include "vfs.h"
 #include "outils.h"
+#include "fichiers.h"
 #include "reglages.h"
 #include "surcouches.h"
 
@@ -112,9 +113,9 @@ static void chercher(void) {
     }
     if (chiffre && operateur && calculer(q, v, sizeof v)) { snprintf(t, sizeof t, "= %s", v); ajouter(t, "app:calc", ICON_CALC, "Calcul"); }
     for (int i = 0; i < NAPPS; i++) if (contient(APPS[i].nom, q)) ajouter(APPS[i].nom, APPS[i].cible, APPS[i].icone, "Application");
-    static const char *reg[] = { "Apparence", "Fond d'écran", "Bureau et Dock", "Affichage", "Son", "Clavier", "Date et heure", "Réseau", "À propos" };
+    static const char *reg[] = { "Apparence", "Fond d'écran", "Bureau et Dock", "Affichage", "Son", "Clavier", "Date et heure", "Réseau", "À propos", "Sécurité" };
     if (qn)
-        for (int i = 0; i < 9; i++)
+        for (int i = 0; i < 10; i++)
             if (contient(reg[i], q)) { char c[8]; snprintf(c, sizeof c, "reg:%d", i); ajouter(reg[i], c, ICON_REGLAGES, "Réglage"); }
     if (qn)
         for (int i = 0; i < vfs_count() && nres < NRES; i++) {
@@ -160,14 +161,20 @@ static void recherche_lancer(int i) {
 
 /* ================================================================ menu du clic droit */
 static const appli_t CTX[] = {
-    { "Nouvelle note", ICON_NOTES, "app:notes" },          { "Ouvrir un terminal", ICON_TERMINAL, "app:terminal" },
-    { "Voir les fichiers", ICON_FILES, "app:files" },      { "Changer le fond d'écran", ICON_REGLAGES, "reg:1" },
-    { "Affichage et thème", ICON_SCREEN, "reg:0" },        { "Rechercher...", ICON_FILE, "ctx:recherche" },
-    { "Moniteur d'activité", ICON_MONITEUR, "app:moniteur" }, { "Capture d'écran", ICON_IMAGE, "app:capture" },
+    { "Nouveau dossier", ICON_FOLDER, "ctx:dossier" },     { "Nouveau document", ICON_TEXT, "ctx:document" },
+    { "Ouvrir un terminal", ICON_TERMINAL, "app:terminal" }, { "Changer le fond d'écran", ICON_REGLAGES, "reg:1" },
+    { "Affichage et thème", ICON_SCREEN, "reg:0" },        { "Vue d'ensemble", ICON_DISK, "app:vue" },
+    { "Rechercher...", ICON_FILE, "ctx:recherche" },       { "Capture d'écran", ICON_IMAGE, "app:capture" },
 };
-#define NCTX 8
+static const appli_t CTX_FICHIER[] = {
+    { "Ouvrir", ICON_FOLDER, "ctx:ouvrir" },               { "Mettre à la corbeille", ICON_CORBEILLE, "ctx:jeter" },
+    { "Voir dans Fichiers", ICON_FILES, "/Bureau" },
+};
+static char ctx_chemin[128];                   /* vide : menu du bureau */
+static const appli_t *ctx(void) { return ctx_chemin[0] ? CTX_FICHIER : CTX; }
+static int nctx(void) { return ctx_chemin[0] ? 3 : 8; }
 static rect_t ctx_rect(void) {
-    int x = cx, y = cy, l = 250, h = 12 + NCTX * 34;
+    int x = cx, y = cy, l = 250, h = 12 + nctx() * 34;
     if (x + l > screen.w - 4) x = screen.w - 4 - l;
     if (y + h > screen.h - 4) y = screen.h - 4 - h;
     return (rect_t){ x, y, l, h };
@@ -176,11 +183,11 @@ static rect_t ctx_ligne(int i) { rect_t r = ctx_rect(); return (rect_t){ r.x + 6
 static void contexte_dessiner(surface_t *s) {
     const theme_t *T = theme_ui();
     wm_verre(s, ctx_rect(), 14);
-    for (int i = 0; i < NCTX; i++) {
+    for (int i = 0; i < nctx(); i++) {
         rect_t r = ctx_ligne(i);
         if (choix == i) fill_round(s, r.x, r.y, r.w, r.h, 8, accent());
-        draw_icon(s, CTX[i].icone, r.x + 8, r.y + 7, 18);
-        draw_text(s, font_ui, r.x + 36, r.y + (r.h - font_ui->height) / 2, CTX[i].nom, choix == i ? RGB(255, 255, 255) : T->texte);
+        draw_icon(s, ctx()[i].icone, r.x + 8, r.y + 7, 18);
+        draw_text(s, font_ui, r.x + 36, r.y + (r.h - font_ui->height) / 2, ctx()[i].nom, choix == i ? RGB(255, 255, 255) : T->texte);
     }
 }
 
@@ -294,7 +301,7 @@ static int sous(int x, int y) {
     } else if (ouvert == O_RECHERCHE) {
         for (int i = 0; i < nres; i++) if (dans(rech_ligne(i), x, y)) return i;
     } else if (ouvert == O_CONTEXTE) {
-        for (int i = 0; i < NCTX; i++) if (dans(ctx_ligne(i), x, y)) return i;
+        for (int i = 0; i < nctx(); i++) if (dans(ctx_ligne(i), x, y)) return i;
     } else if (ouvert == O_CALENDRIER) {
         for (int i = 0; i < 2; i++) if (dans(cal_fleche(i), x, y)) return 200 + i;
     }
@@ -334,7 +341,13 @@ bool sur_clic(int x, int y) {
     }
     if (ouvert == O_CONTEXTE) {
         sur_fermer();
-        if (n >= 0) { if (!strcmp(CTX[n].cible, "ctx:recherche")) recherche_ouvrir(); else wm_lancer(CTX[n].cible); }
+        if (n >= 0) {
+            const char *c = ctx()[n].cible;
+            if (!strcmp(c, "ctx:recherche")) recherche_ouvrir();
+            else if (!strcmp(c, "ctx:ouvrir")) wm_lancer(ctx_chemin);
+            else if (!strcmp(c, "ctx:jeter")) { jeter(ctx_chemin); wm_dirty(); }
+            else wm_lancer(c);
+        }
         return true;
     }
     if (ouvert == O_CALENDRIER) {
@@ -347,7 +360,11 @@ bool sur_clic(int x, int y) {
     return false;
 }
 
-void sur_droit(int x, int y) { cx = x; cy = y; ouvert = O_CONTEXTE; choix = -1; }
+void sur_droit(int x, int y) { ctx_chemin[0] = 0; cx = x; cy = y; ouvert = O_CONTEXTE; choix = -1; }
+void sur_droit_fichier(int x, int y, const char *chemin) {
+    sur_droit(x, y);
+    strncpy(ctx_chemin, chemin, sizeof ctx_chemin - 1);
+}
 
 bool sur_touche(int k) {
     if (k == KEY_ALTTAB) {

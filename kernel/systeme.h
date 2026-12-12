@@ -12,6 +12,7 @@ typedef struct {
     bool h24;               /* horloge sur 24 heures */
     bool nuit;              /* moins de bleu */
     bool widgets;           /* horloge, agenda et mémoire posés sur le bureau */
+    int moteur;             /* recherche de BTNav : 0 DuckDuckGo, 1 FrogFind, 2 Wikipédia */
     int veille;             /* verrouillage après N minutes sans rien faire (0 : jamais) */
     bool azerty;
     int accent;             /* 0..NB_ACCENTS-1 */
@@ -19,6 +20,7 @@ typedef struct {
     int dock;               /* 0 petit, 1 moyen, 2 grand */
     int luminosite;         /* 30..100 % */
     int fuseau;             /* décalage en heures par rapport à UTC */
+    char code[65];          /* empreinte SHA-256 (hexadécimale) du code de session, vide : aucun */
     char image[128];        /* image choisie comme fond (fond == NB_FONDS) */
 } prefs_t;
 extern prefs_t P;
@@ -32,6 +34,8 @@ uint32_t accent(void);
 typedef struct { uint32_t fond, panneau, carte, solide, texte, doux, ligne; } theme_t;
 const theme_t *theme_ui(void);
 
+bool code_bon(const char *saisi);             /* vrai aussi s'il n'y a pas de code */
+void code_definir(const char *nouveau);       /* vide : retire le code */
 void presse_copier(const char *t, int n);      /* presse-papiers commun à toutes les applications */
 const char *presse_texte(void);
 

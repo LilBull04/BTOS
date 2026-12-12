@@ -68,6 +68,7 @@ window_t *app_jeux(void);
 window_t *app_dessin(void);
 window_t *app_horloge(void);
 window_t *app_visionneuse(const char *chemin);
+void wm_vue_ensemble(void);                               /* toutes les fenêtres en miniatures */
 void wm_capturer(void);                                   /* capture d'écran à la prochaine image */
 
 /* applications intégrées (apps.c) */

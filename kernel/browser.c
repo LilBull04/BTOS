@@ -12,6 +12,7 @@
 #include "video.h"
 #include "css.h"
 #include "btnav.h"
+#include "systeme.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -2180,7 +2181,9 @@ static void naviguer_un(browser_t *b, const char *input, bool push) {
     else if (!stricmp(input, "youtube")) strcpy(url, "https://www.youtube.com/");
     else if (has_space || !has_dot) {                       /* recherche */
         char enc[400]; url_encode(input, enc, sizeof enc);
-        snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", enc);
+        static const char *const moteurs[3] = { "https://lite.duckduckgo.com/lite/?q=%s", "http://frogfind.com/?q=%s",
+                                                "https://fr.wikipedia.org/w/index.php?search=%s" };
+        snprintf(url, sizeof url, moteurs[P.moteur], enc);
     } else snprintf(url, sizeof url, "https://%s", input);
     /* les résultats de Google exigent un JavaScript complet : on fait la même recherche sur DuckDuckGo Lite */
     if (starts(url, "https://www.google.") && strstr(url, "/search?")) {

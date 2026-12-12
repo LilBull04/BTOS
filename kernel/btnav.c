@@ -92,7 +92,7 @@ static int favori_de(const char *url) {
 /* ================================================================ la fenêtre */
 enum { A_RIEN, A_NOUVEL, A_ONGLET, A_FERMER, A_VUE, A_BARRE, A_PREC, A_SUIV, A_RECHARGER, A_ACCUEIL, A_ADRESSE, A_ETOILE,
        A_LECTURE, A_DEUX, A_CONCENTRE, A_THEME, A_PANNEAU, A_LIEN_SITE, A_LIEN_HIST, A_LIEN_FAV, A_OTER_FAV, A_CHERCHER,
-       A_CASE, A_SOMBRE, A_COMPACT, A_ACCENT, A_FOND, A_ANIME, A_VIDER, A_PALETTE, A_VOILE };
+       A_CASE, A_MOTEUR, A_SOMBRE, A_COMPACT, A_ACCENT, A_FOND, A_ANIME, A_VIDER, A_PALETTE, A_VOILE };
 typedef struct { rect_t r; int action, arg, cote; } zone_t;
 
 typedef struct coque {
@@ -595,6 +595,18 @@ static int vue_parametres(coque_t *c, surface_t *s, rect_t r, int y0, int cote) 
         draw_text_center(s, font_ui, p, FONDS[i], i == R.fond ? BLANC : TH->texte);
         zone(c, p, A_FOND, i, cote);
     }
+    y += 84;
+    k = (rect_t){ x, y, l, 78 };
+    fill_round(s, k.x, k.y, k.w, k.h, 14, TH->carte);
+    draw_text(s, font_ui, k.x + 16, k.y + 12, "Moteur de recherche (le navigateur reste BTNav)", TH->texte);
+    static const char *moteurs[3] = { "DuckDuckGo", "FrogFind", "Wikipédia" };
+    int lm = (l - 32 - 12) / 3; if (lm > 130) lm = 130;
+    for (int i = 0; i < 3; i++) {
+        rect_t p = { k.x + 16 + i * (lm + 6), k.y + 38, lm, 30 };
+        fill_round(s, p.x, p.y, p.w, p.h, 10, i == P.moteur ? ACC : TH->solide);
+        draw_text_center(s, font_ui, p, moteurs[i], i == P.moteur ? BLANC : TH->texte);
+        zone(c, p, A_MOTEUR, i, cote);
+    }
     return y + 92 - y0;
 }
 
@@ -868,6 +880,7 @@ static void souris(window_t *w, int ev, int x, int y) {
     case A_ANIME: R.anime = !R.anime; enregistrer(); break;
     case A_ACCENT: P.accent = q.arg; prefs_enregistrer(); break;
     case A_FOND: R.fond = q.arg; enregistrer(); break;
+    case A_MOTEUR: P.moteur = q.arg; prefs_enregistrer(); break;
     case A_PANNEAU: {
         const char *u = page_url(b);
         if (strncmp(u, "btos:", 5) || page_en_erreur(b)) page_clic(b, c->page[c->actif], x, y);

@@ -3,6 +3,7 @@
 #include "systeme.h"
 #include "wm.h"
 #include "vfs.h"
+#include "crypto.h"
 
 #define FICHIER "/Reglages/systeme.txt"
 
@@ -23,7 +24,7 @@ const theme_t *theme_ui(void) { return P.sombre ? &SOMBRE : &CLAIR; }
 static const struct { const char *nom; size_t off; bool booleen; int min, max; } CLES[] = {
 #define B(n) { #n, __builtin_offsetof(prefs_t, n), true, 0, 1 }
 #define E(n, a, z) { #n, __builtin_offsetof(prefs_t, n), false, a, z }
-    B(sombre), B(transparence), B(loupe), B(masquer), B(aimant), B(icones), B(h24), B(nuit), B(widgets), B(azerty), E(veille, 0, 60),
+    B(sombre), B(transparence), B(loupe), B(masquer), B(aimant), B(icones), B(h24), B(nuit), B(widgets), B(azerty), E(veille, 0, 60), E(moteur, 0, 2),
     E(accent, 0, NB_ACCENTS - 1), E(fond, 0, NB_FONDS), E(dock, 0, 2), E(luminosite, 30, 100), E(fuseau, -12, 14),
 };
 #define NB_CLES (int)(sizeof CLES / sizeof *CLES)
@@ -39,6 +40,24 @@ void presse_copier(const char *t, int n) {
 }
 const char *presse_texte(void) { return presse; }
 
+static void empreinte(const char *t, char *hex) {
+    uint8_t h[32], buf[96];
+    int n = snprintf((char *)buf, sizeof buf, "btos-session:%s", t);
+    sha256(buf, n, h);
+    for (int i = 0; i < 32; i++) { hex[2 * i] = "0123456789abcdef"[h[i] >> 4]; hex[2 * i + 1] = "0123456789abcdef"[h[i] & 15]; }
+    hex[64] = 0;
+}
+bool code_bon(const char *saisi) {
+    if (!P.code[0]) return true;
+    char h[65];
+    empreinte(saisi, h);
+    return !strcmp(h, P.code);
+}
+void code_definir(const char *nouveau) {
+    if (*nouveau) empreinte(nouveau, P.code); else P.code[0] = 0;
+    prefs_enregistrer();
+}
+
 static void appliquer(void) {
     kbd_azerty = P.azerty;
     tz_offset = P.fuseau;
@@ -50,6 +69,7 @@ void prefs_lire(void) {
         const char *p = (const char *)f->data, *fin = p + f->size;
         while (p < fin) {
             const char *e = p; while (e < fin && *e != '\n') e++;
+            if (e - p == 69 && !strncmp(p, "code ", 5)) { memcpy(P.code, p + 5, 64); P.code[64] = 0; }
             if (e - p > 6 && !strncmp(p, "image ", 6)) {
                 int n = e - p - 6 < (int)sizeof P.image - 1 ? e - p - 6 : (int)sizeof P.image - 1;
                 memcpy(P.image, p + 6, n); P.image[n] = 0;
@@ -73,13 +93,14 @@ void prefs_lire(void) {
 }
 
 void prefs_enregistrer(void) {
-    char t[800];
+    char t[900];
     int n = 0;
     for (int i = 0; i < NB_CLES; i++) {
         const char *src = (const char *)&P + CLES[i].off;
         n += snprintf(t + n, sizeof t - n, "%s %d\n", CLES[i].nom, CLES[i].booleen ? *(const bool *)src : *(const int *)src);
     }
     if (P.image[0]) n += snprintf(t + n, sizeof t - n, "image %s\n", P.image);
+    if (P.code[0]) n += snprintf(t + n, sizeof t - n, "code %s\n", P.code);
     appliquer();
     vfs_write(FICHIER, t, n);
     wm_dirty();

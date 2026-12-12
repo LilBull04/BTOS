@@ -38,6 +38,7 @@ bool gfx_can_set_mode(void) {
     return id >= 0xB0C2 && id <= 0xB0CF;              /* version 2 ou plus : 32 bits par pixel */
 }
 
+static void gfx_oublier(void);
 bool gfx_set_mode(int w, int h) {
     if (!gfx_can_set_mode() || w < 640 || h < 480 || w > 2560 || h > 1600) return false;
     uint32_t *px = kmalloc((size_t)w * h * 4);
@@ -60,21 +61,46 @@ bool gfx_set_mode(int w, int h) {
     screen.px = px; screen.w = w; screen.h = h;
     memset(screen.px, 0, (size_t)w * h * 4);
     fb_pitch = w * 4; fb_bpp = 32;
+    gfx_oublier();
     reset_clip(&screen);
     kprintf("Ecran : %dx%d\n", w, h);
     return true;
 }
 
+static uint32_t *envoye;                 /* copie de la dernière image envoyée */
+static int envoye_l, envoye_h;
+static uint8_t force[2160];              /* lignes à renvoyer : le curseur y a été dessiné */
+
+static void gfx_oublier(void) { envoye_l = 0; }        /* nouvelle résolution : tout renvoyer */
+
+static void ligne_vers_ecran(int y) {
+    const uint32_t *s = screen.px + y * screen.w;
+    if (fb_bpp == 32) memcpy(fb + y * fb_pitch, s, screen.w * 4);
+    else {
+        uint8_t *d = fb + y * fb_pitch;
+        for (int x = 0; x < screen.w; x++) { d[0] = s[x]; d[1] = s[x] >> 8; d[2] = s[x] >> 16; d += 3; }
+    }
+}
+
 void gfx_present(void) {
-    if (fb_bpp == 32) {
-        for (int y = 0; y < screen.h; y++)
-            memcpy(fb + y * fb_pitch, screen.px + y * screen.w, screen.w * 4);
-    } else {
-        for (int y = 0; y < screen.h; y++) {
-            uint8_t *d = fb + y * fb_pitch;
-            uint32_t *s = screen.px + y * screen.w;
-            for (int x = 0; x < screen.w; x++) { d[0] = s[x]; d[1] = s[x] >> 8; d[2] = s[x] >> 16; d += 3; }
+    bool tout = false;
+    if (envoye_l != screen.w || envoye_h != screen.h) {
+        if (envoye) kfree(envoye);
+        envoye = kmalloc((size_t)screen.w * screen.h * 4);
+        envoye_l = screen.w; envoye_h = screen.h;
+        tout = true;
+    }
+    for (int y = 0; y < screen.h; y++) {
+        const uint32_t *s = screen.px + y * screen.w;
+        if (envoye) {
+            uint32_t *a = envoye + y * screen.w;
+            int x = 0;
+            while (x < screen.w && s[x] == a[x]) x++;
+            if (x == screen.w && !tout && !(y < 2160 && force[y])) continue;
+            memcpy(a, s, screen.w * 4);
         }
+        if (y < 2160) force[y] = 0;
+        ligne_vers_ecran(y);
     }
 }
 
@@ -95,6 +121,7 @@ void gfx_present_rect(int x, int y, int w, int h) {
 /* écrit un pixel directement à l'écran (curseur dessiné par-dessus l'image composée) */
 void gfx_fb_plot(int x, int y, uint32_t c) {
     if (x < 0 || y < 0 || x >= screen.w || y >= screen.h) return;
+    if (y < 2160) force[y] = 1;
     if (fb_bpp == 32) *(uint32_t *)(fb + y * fb_pitch + x * 4) = c;
     else { uint8_t *d = fb + y * fb_pitch + x * 3; d[0] = c; d[1] = c >> 8; d[2] = c >> 16; }
 }
@@ -154,7 +181,14 @@ static void span(surface_t *s, int y, int x0, int x1, uint32_t c, int a) {
     if (x1 > k.x + k.w) x1 = k.x + k.w;
     uint32_t *p = &s->px[y * s->w];
     if (a >= 255) { uint32_t v = c | 0xFF000000u; for (int x = x0; x < x1; x++) p[x] = v; }
-    else for (int x = x0; x < x1; x++) p[x] = blend(p[x], c, a);
+    else if (a > 0) {
+        /* même calcul que blend(), mais la part de la couleur est préparée une fois pour toute la ligne */
+        uint32_t inv = 255 - a, rb = (c & 0xFF00FF) * a, g = (c & 0x00FF00) * a;
+        for (int x = x0; x < x1; x++) {
+            uint32_t d = p[x];
+            p[x] = 0xFF000000u | ((((d & 0xFF00FF) * inv + rb) >> 8) & 0xFF00FF) | ((((d & 0x00FF00) * inv + g) >> 8) & 0x00FF00);
+        }
+    }
 }
 
 void fill_rect(surface_t *s, int x, int y, int w, int h, uint32_t c) {
@@ -263,26 +297,33 @@ void blit(surface_t *d, surface_t *src, int dx, int dy) {
 
 void blit_round_from(surface_t *d, surface_t *src, int x, int y, int w, int h, int r) {
     rect_t k = d->clip;
+    int gauche = x < k.x ? k.x : x, droite = x + w;
+    if (droite > k.x + k.w) droite = k.x + k.w;
+    if (droite > src->w) droite = src->w;
     for (int j = 0; j < h; j++) {
         int ty = y + j;
         if (ty < k.y || ty >= k.y + k.h || ty >= src->h) continue;
-        int inset = 0;
         float dy = -1;
         if (j < r) dy = r - (j + 0.5f);
         else if (j >= h - r) dy = (j + 0.5f) - (h - r);
-        for (int i = 0; i < w; i++) {
-            int tx = x + i;
-            if (tx < k.x || tx >= k.x + k.w || tx >= src->w) continue;
-            int cov = 255;
-            if (dy >= 0 && (i < r || i >= w - r)) {
+        /* le milieu de la ligne est recopié d'un bloc ; seuls les coins arrondis se calculent point par point */
+        int a = gauche, b = droite;
+        if (dy >= 0) { if (a < x + r) a = x + r; if (b > x + w - r) b = x + w - r; }
+        if (b > a) memcpy(&d->px[ty * d->w + a], &src->px[ty * src->w + a], (b - a) * 4);
+        if (dy < 0) continue;
+        for (int cote = 0; cote < 2; cote++) {
+            int i0 = cote ? w - r : 0;
+            if (i0 < 0) i0 = 0;
+            for (int i = i0; i < i0 + r && i < w; i++) {
+                int tx = x + i;
+                if (tx < gauche || tx >= droite) continue;
                 float dx = i < r ? r - (i + 0.5f) : (i + 0.5f) - (w - r);
-                cov = corner_cov(dx, dy, r);
+                int cov = corner_cov(dx, dy, r);
                 if (!cov) continue;
+                uint32_t *p = &d->px[ty * d->w + tx];
+                *p = blend(*p, src->px[ty * src->w + tx], cov);
             }
-            uint32_t *p = &d->px[ty * d->w + tx];
-            *p = blend(*p, src->px[ty * src->w + tx], cov);
         }
-        (void)inset;
     }
 }
 

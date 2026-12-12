@@ -13,6 +13,7 @@
 #define LUM_MIN 30
 
 static bool ouvert, verrou, regle_lum, regle_son;
+static char code_saisi[32]; static int ncode; static bool code_faux;
 #define sombre     (P.sombre)
 #define nuit       (P.nuit)
 #define luminosite (P.luminosite)
@@ -202,8 +203,17 @@ static void dessiner_verrou(surface_t *s, surface_t *flou) {
     snprintf(heure, sizeof heure, "%02d:%02d", (t.hour + tz_offset + 24) % 24, t.min);
     logo_dessiner(s, s->w / 2 - 100, s->h / 2 - 260, 200);
     draw_text_center(s, font_big, (rect_t){ 0, s->h / 2 - 40, s->w, 36 }, heure, RGB(255, 255, 255));
-    draw_text_center(s, font_ui, (rect_t){ 0, s->h / 2 + 6, s->w, 20 },
-                     "Cliquez ou appuyez sur Entrée pour revenir", RGBA(255, 255, 255, 200));
+    if (P.code[0]) {
+        rect_t c = { s->w / 2 - 110, s->h / 2 + 16, 220, 38 };
+        fill_round(s, c.x, c.y, c.w, c.h, 19, RGBA(255, 255, 255, 60));
+        stroke_round(s, c.x, c.y, c.w, c.h, 19, code_faux ? RGB(255, 120, 120) : RGBA(255, 255, 255, 140));
+        if (ncode) for (int i = 0; i < ncode && i < 16; i++) fill_circle(s, c.x + 20 + i * 12, c.y + 19, 4, RGB(255, 255, 255));
+        else draw_text_center(s, font_ui, c, "Code de session", RGBA(255, 255, 255, 190));
+        draw_text_center(s, font_ui, (rect_t){ 0, c.y + 48, s->w, 20 },
+                         code_faux ? "Code incorrect" : "Tapez le code puis Entrée", code_faux ? RGB(255, 170, 170) : RGBA(255, 255, 255, 200));
+    } else
+        draw_text_center(s, font_ui, (rect_t){ 0, s->h / 2 + 6, s->w, 20 },
+                         "Cliquez ou appuyez sur Entrée pour revenir", RGBA(255, 255, 255, 200));
 }
 
 void reglages_dessiner(surface_t *s, surface_t *fond_flou) {
@@ -237,15 +247,16 @@ static void choisir_luminosite(int x) {
     luminosite = v < LUM_MIN ? LUM_MIN : v > 100 ? 100 : v;
 }
 
+void reglages_verrouiller(void);
 bool reglages_clic(int x, int y) {
-    if (verrou) { verrou = false; return true; }
+    if (verrou) { if (!P.code[0]) verrou = false; return true; }
     if (dans(pastille(), x, y)) { ouvert = !ouvert; return true; }
     if (!ouvert) return false;
     if (!dans(panneau(), x, y)) { ouvert = false; return false; }
 
     if (dans(rond(0), x, y)) { ouvert = false; wm_capturer(); }
     if (dans(rond(1), x, y)) { ouvert = false; app_reglages(-1); }
-    if (dans(rond(2), x, y)) { ouvert = false; verrou = true; }
+    if (dans(rond(2), x, y)) reglages_verrouiller();
     if (dans(rond(3), x, y)) { ouvert = false; power_off(); }
     if (dans(barre_son(), x, y)) {
         if (snd_present()) { regle_son = true; choisir_volume(x); }
@@ -278,7 +289,17 @@ void reglages_relacher(void) { if (regle_lum) prefs_enregistrer(); regle_lum = r
 
 bool reglages_touche(int k) {
     if (verrou) {
-        if (k == '\n') verrou = false;
+        if (!P.code[0]) { if (k == '\n') verrou = false; return true; }
+        static uint32_t attendre;                        /* une seconde après un code faux */
+        if ((int32_t)(attendre - ticks) > 0) return true;
+        if (k == '\n') {
+            code_saisi[ncode] = 0;
+            if (code_bon(code_saisi)) verrou = false;
+            else { code_faux = true; attendre = ticks + 100; }
+            ncode = 0; memset(code_saisi, 0, sizeof code_saisi);
+        } else if (k == '\b') { if (ncode) ncode--; }
+        else if (k == 27) ncode = 0;
+        else if (k >= 32 && k < 127 && ncode < (int)sizeof code_saisi - 1) { code_saisi[ncode++] = k; code_faux = false; }
         return true;
     }
     if (ouvert && k == 27) { ouvert = false; return true; }
@@ -286,5 +307,5 @@ bool reglages_touche(int k) {
 }
 
 void reglages_fermer(void) { ouvert = false; }
-void reglages_verrouiller(void) { ouvert = false; verrou = true; }
+void reglages_verrouiller(void) { ouvert = false; verrou = true; ncode = 0; code_faux = false; }
 bool reglages_verrouille(void) { return verrou; }

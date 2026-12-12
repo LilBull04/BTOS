@@ -10,6 +10,7 @@
 #include "systeme.h"
 #include "surcouches.h"
 #include "images.h"
+#include "fichiers.h"
 #include "creation.h"
 
 static surface_t *wall, *wall_blur;
@@ -27,6 +28,8 @@ static int last_minute = -1;
 /* interactions en cours */
 static window_t *drag_win, *resize_win, *capture_win;
 static int drag_dx, drag_dy;
+static int bords;                        /* bords tirés : 1 gauche, 2 droit, 4 bas */
+static rect_t avant_taille;
 static int hover_btn_win_id = -1;      /* bouton de barre de titre survolé */
 static window_t *hover_win;
 static int hover_dock = -1, hover_desk = -1;
@@ -504,7 +507,27 @@ static const launcher_t desk_items[] = {
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" },
 };
-#define NDESK (int)(sizeof desk_items / sizeof *desk_items)
+#define NFIXES (int)(sizeof desk_items / sizeof *desk_items)
+#define NDESK bureau_nombre()
+/* après les raccourcis, le contenu du dossier /Bureau */
+static vfs_file_t *bureau_fichier(int i) {
+    for (int k = 0; k < vfs_count(); k++) {
+        vfs_file_t *f = vfs_get(k);
+        if (vfs_in_dir(f->name, "/Bureau") && !i--) return f;
+    }
+    return 0;
+}
+static int bureau_nombre(void) {
+    int n = NFIXES;
+    while (n < NFIXES + 24 && bureau_fichier(n - NFIXES)) n++;
+    return n;
+}
+static launcher_t bureau_element(int i) {
+    if (i < NFIXES) return desk_items[i];
+    vfs_file_t *f = bureau_fichier(i - NFIXES);
+    if (!f) return (launcher_t){ "", ICON_FILE, "" };
+    return (launcher_t){ vfs_basename(f->name), icone_fichier(f), f->name };
+}
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "BTNav", ICON_BROWSER, "app:browser" },
@@ -533,6 +556,15 @@ void wm_lancer(const char *t) {
     else if (!strcmp(t, "app:moniteur")) app_moniteur();
     else if (!strcmp(t, "app:jeux")) app_jeux();
     else if (!strcmp(t, "app:dessin")) app_dessin();
+    else if (!strcmp(t, "app:vue")) wm_vue_ensemble();
+    else if (!strcmp(t, "ctx:dossier") || !strcmp(t, "ctx:document")) {
+        char d[128];
+        bool dossier = t[4] == 'd' && t[5] == 'o' && t[6] == 's';
+        vfs_mkdir("/Bureau");
+        nom_libre("/Bureau", dossier ? "Nouveau dossier" : "Note.txt", d, sizeof d);
+        if (dossier) vfs_mkdir(d); else vfs_write(d, "", 0);
+        dirty = true;
+    }
     else if (!strcmp(t, "app:horloge")) app_horloge();
     else if (!strcmp(t, "app:images")) { vfs_mkdir("/Images"); app_files("/Images"); }
     else if (!strcmp(t, "app:capture")) wm_capturer();
@@ -565,7 +597,8 @@ static int dock_taille(void) { return P.dock == 0 ? 36 : P.dock == 1 ? 46 : 56; 
 /* place les icônes ; sous le pointeur elles grossissent (et poussent leurs voisines) */
 static void dock_calculer(void) {
     ndock_extra = 0;
-    for (window_t *t = windows; t && ndock_extra < 16; t = t->next)
+    int place = (screen.w - 190) / (dock_taille() + DOCK_GAP) - 1 - NPIN;
+    for (window_t *t = windows; t && ndock_extra < 16 && ndock_extra < place; t = t->next)
         if (pinned_for(t) == -1) dock_extra[ndock_extra++] = t;
     int n = 1 + NPIN + ndock_extra, it = dock_taille(), pas = it + DOCK_GAP;
     int base = n * pas + DOCK_GAP + 14 + (ndock_extra ? 14 : 0);
@@ -632,10 +665,18 @@ static void paint_desktop(void) {
         rect_t r = desk_rect(i);
         if (sel_desk == i || hover_desk == i)
             fill_round(&screen, r.x, r.y, r.w, r.h, 12, RGBA(255, 255, 255, sel_desk == i ? 70 : 35));
-        draw_icon(&screen, desk_items[i].icon, r.x + 22, r.y + 6, 44);
+        launcher_t e = bureau_element(i);
+        draw_icon(&screen, e.icon, r.x + 22, r.y + 6, 44);
+        char nom[40];
+        strncpy(nom, e.label, sizeof nom - 4); nom[sizeof nom - 4] = 0;
+        int n = strlen(nom);
+        while (n > 3 && text_width(font_ui, nom) > r.w + 6) {
+            do n--; while (n > 0 && ((uint8_t)nom[n] & 0xC0) == 0x80);
+            strcpy(nom + n, "...");
+        }
         rect_t tr = { r.x - 4, r.y + 54, r.w + 8, 24 };
-        draw_text_center(&screen, font_ui, (rect_t){ tr.x + 1, tr.y + 1, tr.w, tr.h }, desk_items[i].label, RGBA(0, 0, 0, 140));
-        draw_text_center(&screen, font_ui, tr, desk_items[i].label, RGB(255, 255, 255));
+        draw_text_center(&screen, font_ui, (rect_t){ tr.x + 1, tr.y + 1, tr.w, tr.h }, nom, RGBA(0, 0, 0, 140));
+        draw_text_center(&screen, font_ui, tr, nom, RGB(255, 255, 255));
     }
 }
 
@@ -789,6 +830,80 @@ const char *wm_notification(int i) { return i >= 0 && i < nhisto ? histo[i] : 0;
 
 void wm_capturer(void) { capture_demandee = true; dirty = true; }
 
+#define NVUE 12
+static struct { window_t *w; surface_t *image; rect_t r; } vue[NVUE];
+static int nvue, vue_survol = -1;
+
+static bool in(rect_t r, int x, int y);
+static void vue_fermer(void) {
+    for (int i = 0; i < nvue; i++) surface_free(vue[i].image);
+    nvue = 0; vue_survol = -1; dirty = true;
+}
+
+/* photographie chaque fenêtre en la dessinant sur le fond, puis réduit l'image */
+void wm_vue_ensemble(void) {
+    if (nvue) { vue_fermer(); return; }
+    sur_fermer();
+    window_t *liste[NVUE];
+    int n = 0;
+    window_t *f;
+    for (int i = 0; n < NVUE && (f = wm_fenetre(i)); i++) liste[n++] = f;
+    if (!n) { wm_notify("Aucune fenêtre ouverte."); return; }
+    int col = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4, rang = (n + col - 1) / col;
+    int cl = (screen.w - 80) / col, ch = (screen.h - 100) / rang;
+    for (int i = 0; i < n; i++) {
+        window_t *q = liste[i];
+        surface_t *plein = surface_new(q->w, q->h);
+        if (!plein) break;
+        int ox = q->x, oy = q->y;
+        bool red = q->minimized;
+        q->x = 8; q->y = 44;                                    /* entièrement à l'écran le temps de la photo */
+        if (q->x + q->w > screen.w) q->x = screen.w - q->w;
+        if (q->y + q->h > screen.h) q->y = screen.h - q->h;
+        if (q->x < 0) q->x = 0;
+        if (q->y < 0) q->y = 0;
+        memcpy(screen.px, wall->px, screen.w * screen.h * 4);
+        q->minimized = false;
+        paint_window(q);
+        for (int y = 0; y < plein->h && q->y + y < screen.h; y++)
+            memcpy(plein->px + y * plein->w, screen.px + (q->y + y) * screen.w + q->x,
+                   (plein->w < screen.w - q->x ? plein->w : screen.w - q->x) * 4);
+        q->x = ox; q->y = oy; q->minimized = red;
+        int lm = cl - 24, hm = ch - 40, l = q->w, h = q->h;
+        if (l > lm) { h = h * lm / l; l = lm; }
+        if (h > hm) { l = l * hm / h; h = hm; }
+        surface_t *petit = surface_new(l, h);
+        if (!petit) { surface_free(plein); break; }
+        image_dessiner(petit, (rect_t){ 0, 0, l, h }, plein->px, plein->w, plein->h, true);
+        surface_free(plein);
+        vue[nvue].w = q; vue[nvue].image = petit;
+        vue[nvue].r = (rect_t){ 40 + (i % col) * cl + (cl - l) / 2, 40 + (i / col) * ch + (ch - 30 - h) / 2, l, h };
+        nvue++;
+    }
+    dirty = true;
+}
+
+static void vue_dessiner(void) {
+    memcpy(screen.px, wall_blur->px, screen.w * screen.h * 4);      /* les vraies fenêtres sont cachées */
+    fill_rect(&screen, 0, 0, screen.w, screen.h, RGBA(8, 10, 24, 120));
+    draw_text_center(&screen, font_h2, (rect_t){ 0, 8, screen.w, 28 }, "Vue d'ensemble", RGB(255, 255, 255));
+    for (int i = 0; i < nvue; i++) {
+        rect_t r = vue[i].r;
+        if (i == vue_survol) stroke_round(&screen, r.x - 4, r.y - 4, r.w + 8, r.h + 8, 12, accent()),
+                             stroke_round(&screen, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 11, accent());
+        blit(&screen, vue[i].image, r.x, r.y);
+        if (wm_alive(vue[i].w))
+            draw_text_center(&screen, font_ui, (rect_t){ r.x - 20, r.y + r.h + 6, r.w + 40, 22 }, vue[i].w->title, RGB(255, 255, 255));
+    }
+}
+
+static void vue_clic(int x, int y) {
+    window_t *choisie = 0;
+    for (int i = 0; i < nvue; i++) if (in(vue[i].r, x, y) && wm_alive(vue[i].w)) choisie = vue[i].w;
+    vue_fermer();
+    if (choisie) wm_focus(choisie);
+}
+
 static void redraw(void) {
     paint_desktop();
     paint_widgets();
@@ -799,6 +914,7 @@ static void redraw(void) {
         stroke_round(&screen, z.x, z.y, z.w, z.h, WIN_RADIUS, accent());
     }
     paint_dock();
+    if (nvue) vue_dessiner();
     sur_dessiner(&screen);
     reglages_dessiner(&screen, wall_blur);
     if (capture_demandee) {                                  /* sans curseur, avant luminosité et mode nuit */
@@ -840,6 +956,8 @@ static void dock_click(int i) {
 }
 
 static void on_down(int x, int y, bool dbl) {
+    if (reglages_verrouille()) { reglages_clic(x, y); return; }
+    if (nvue) { vue_clic(x, y); return; }
     if (reglages_clic(x, y)) { sur_fermer(); return; }
     int sur_dock = -1;
     if (in(dock_rect(), x, y)) for (int i = 0; i < 1 + NPIN + ndock_extra; i++) if (in(dock_item(i), x, y)) sur_dock = i;
@@ -859,7 +977,18 @@ static void on_down(int x, int y, bool dbl) {
             drag_win = w; drag_dx = x - w->x; drag_dy = y - w->y;
             return;
         }
-        if (w->resizable && !w->maximized && x >= w->x + w->w - 16 && y >= w->y + w->h - 16) { resize_win = w; return; }
+        if (w->resizable && !w->maximized) {
+            bords = 0;
+            if (x < w->x + 7) bords |= 1;
+            if (x >= w->x + w->w - 7) bords |= 2;
+            if (y >= w->y + w->h - 7) bords |= 4;
+            if (x >= w->x + w->w - 16 && y >= w->y + w->h - 16) bords = 6;
+            if (bords) {
+                resize_win = w; drag_dx = x; drag_dy = y;
+                avant_taille = (rect_t){ w->x, w->y, w->w, w->h };
+                return;
+            }
+        }
         rect_t c = wm_client(w);
         if (in(c, x, y)) {
             capture_win = w;
@@ -874,11 +1003,15 @@ static void on_down(int x, int y, bool dbl) {
     }
     sel_desk = -1;
     for (int i = 0; P.icones && i < NDESK; i++)
-        if (in(desk_rect(i), x, y)) { sel_desk = i; if (dbl) wm_lancer(desk_items[i].target); }
+        if (in(desk_rect(i), x, y)) {
+            sel_desk = i;
+            if (dbl) { char cible[128]; strncpy(cible, bureau_element(i).target, sizeof cible - 1); cible[sizeof cible - 1] = 0; wm_lancer(cible); }
+        }
 }
 
 static void on_droit(int x, int y) {
     if (reglages_verrouille() || in(dock_rect(), x, y)) return;
+    if (nvue) { vue_fermer(); return; }
     window_t *f = window_at(x, y);
     if (f) {
         sur_fermer();
@@ -888,12 +1021,25 @@ static void on_droit(int x, int y) {
         return;
     }
     reglages_fermer();
+    for (int i = NFIXES; P.icones && i < NDESK; i++)
+        if (in(desk_rect(i), x, y)) { sel_desk = i; sur_droit_fichier(x, y, bureau_element(i).target); return; }
     sur_droit(x, y);
 }
 
 static bool on_move(int x, int y) {
     if (reglages_verrouille()) return false;
     if (reglages_glisser(x, y)) return true;
+    if (nvue) {
+        int n = -1;
+        for (int i = 0; i < nvue; i++) if (in(vue[i].r, x, y)) n = i;
+        if (n == vue_survol) return false;
+        vue_survol = n;
+        return true;
+    }
+    static bool dans_le_coin;                               /* coin supérieur gauche : vue d'ensemble */
+    bool coin = x <= 1 && y <= 1 && !drag_win;
+    if (coin && !dans_le_coin) { dans_le_coin = true; wm_vue_ensemble(); return true; }
+    dans_le_coin = coin;
     if (drag_win) {
         if (drag_win->maximized) {
             if ((x - drag_dx - drag_win->x) * (x - drag_dx - drag_win->x) + (y - drag_dy - drag_win->y) * (y - drag_dy - drag_win->y) < 64) return false;
@@ -907,9 +1053,15 @@ static bool on_move(int x, int y) {
         return true;
     }
     if (resize_win) {
-        int nw = x - resize_win->x + 4, nh = y - resize_win->y + 4;
-        resize_win->w = nw < 260 ? 260 : nw;
-        resize_win->h = nh < 160 ? 160 : nh;
+        int dx = x - drag_dx, dy = y - drag_dy;
+        rect_t a = avant_taille;
+        if (bords & 2) resize_win->w = a.w + dx < 260 ? 260 : a.w + dx;
+        if (bords & 4) resize_win->h = a.h + dy < 160 ? 160 : a.h + dy;
+        if (bords & 1) {                                     /* le bord droit reste en place */
+            int nl = a.w - dx < 260 ? 260 : a.w - dx;
+            resize_win->x = a.x + a.w - nl;
+            resize_win->w = nl;
+        }
         return true;
     }
     bool changed = false;
@@ -989,7 +1141,10 @@ void wm_pump(void) {
     while ((k = kbd_get()) >= 0) {
         derniere_action = ticks;
         if (reglages_touche(k)) { dirty = true; continue; }
-        if (k == KEY_CAPTURE) wm_capturer();
+        if (nvue && (k == 27 || k == KEY_VUE)) vue_fermer();
+        else if (k == KEY_VUE) wm_vue_ensemble();
+        else if (nvue) { }
+        else if (k == KEY_CAPTURE) wm_capturer();
         else if (k == KEY_SUPER) { sur_menu_basculer(); reglages_fermer(); }
         else if (sur_touche(k)) { }
         else if (k == KEY_CTRL + 'q') { if (focused && !focused->dialog) wm_close(focused); }
@@ -1030,6 +1185,7 @@ void wm_pump(void) {
 void wm_init(void) {
     prefs_lire();
     horloge_demarrer();
+    if (P.code[0]) reglages_verrouiller();       /* un code protège aussi le démarrage */
     wm_refaire_fond();
     mx = screen.w / 2; my = screen.h / 2;
 }

@@ -105,6 +105,7 @@ static void kbd_scancode(uint8_t sc) {
     if (rel) return;
     if (alt && sc == 0x0F) { kpush(KEY_ALTTAB); return; }
     if (ctrl && sc == 0x39) { kpush(KEY_CHERCHER); return; }
+    if (alt && sc == 0x39) { kpush(KEY_VUE); return; }
     if (sc == 0x3A) { caps = !caps; return; }
     if (sc >= 0x58) return;
 

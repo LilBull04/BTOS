@@ -210,6 +210,8 @@ static void cmd_help(window_t *w) {
         "  <programme.exe>   lance un programme Windows\n"
         "  echo <texte> [> fichier]  affiche un texte, ou l'écrit dans un fichier\n"
         "  md <dossier>      crée un dossier ; del <nom> supprime\n"
+        "  copier <a> <b>    copie un fichier ou un dossier ; deplacer <a> <b>\n"
+        "  theme clair|sombre ; fond <nom> (violet, aurore, dunes...)\n"
         "  heure             affiche la date et l'heure\n"
         "  mem               mémoire utilisée\n"
         "  reseau            état de la connexion (alias : ipconfig)\n"
@@ -282,6 +284,30 @@ static void term_exec(window_t *w, char *line) {
         if (!*arg || !strnicmp(path, "/Systeme", 8)) tprintf(w, "Refusé : %s\n", arg);
         else if (!wm_confirm("Supprimer", "Supprimer définitivement ce fichier ou ce dossier ?")) tprintf(w, "Annulé.\n");
         else if (!vfs_remove(path)) tprintf(w, "Introuvable : %s\n", arg);
+    }
+    else if (!stricmp(line, "copier") || !stricmp(line, "cp") || !stricmp(line, "deplacer") || !stricmp(line, "mv")) {
+        char *dest = arg;
+        while (*dest && *dest != ' ') dest++;
+        if (*dest) { *dest++ = 0; while (*dest == ' ') dest++; }
+        char de[160], vers[160];
+        path_resolve(t->cwd, arg, de, sizeof de);
+        path_resolve(t->cwd, dest, vers, sizeof vers);
+        vfs_file_t *f = *dest ? vfs_find(vers) : 0;
+        if (f && f->is_dir) { char d[160]; snprintf(d, sizeof d, "%s/%s", strcmp(vers, "/") ? vers : "", vfs_basename(de)); strncpy(vers, d, sizeof vers); }
+        bool deplace = !stricmp(line, "deplacer") || !stricmp(line, "mv");
+        if (!*arg || !*dest) tprintf(w, "Usage : %s <source> <destination>\n", line);
+        else if (!vfs_find(de)) tprintf(w, "Introuvable : %s\n", arg);
+        else if (vfs_find(vers)) tprintf(w, "Existe déjà : %s\n", vers);
+        else if (deplace && (!strnicmp(de, "/Systeme", 8) || !strcmp(de, "/"))) tprintf(w, "Refusé : %s\n", arg);
+        else if (!copier_vers(de, vers)) tprintf(w, "Copie impossible.\n");
+        else if (deplace) vfs_remove(de);
+    }
+    else if (!stricmp(line, "theme") || !stricmp(line, "thème")) {
+        if (!stricmp(arg, "sombre") || !stricmp(arg, "clair")) { P.sombre = !stricmp(arg, "sombre"); prefs_enregistrer(); }
+        else tprintf(w, "Usage : theme clair|sombre\n");
+    }
+    else if (!stricmp(line, "fond")) {
+        if (!*arg || !wm_set_theme(arg)) tprintf(w, "Fonds : %s\n", wm_theme_list());
     }
     else if (!stricmp(line, "mem")) tprintf(w, "Mémoire : %u Ko utilisés sur %u Ko\n", heap_used() / 1024, heap_total() / 1024);
     else if (!stricmp(line, "heure") || !stricmp(line, "date")) {
@@ -430,12 +456,41 @@ static void term_exec(window_t *w, char *line) {
     }
 }
 
+#define NHIST 16
+static char term_hist[NHIST][256];                 /* commun à tous les terminaux */
+static int term_nhist, term_pos;
+
+static void term_rappeler(term_t *t, int sens) {
+    if (!term_nhist) return;
+    term_pos += sens;
+    if (term_pos < 0) term_pos = 0;
+    if (term_pos >= term_nhist) { term_pos = term_nhist; t->ilen = 0; t->input[0] = 0; return; }
+    strncpy(t->input, term_hist[term_pos], sizeof t->input - 1);
+    t->input[sizeof t->input - 1] = 0;
+    t->ilen = strlen(t->input);
+}
+
+static void term_memoriser(const char *l) {
+    if (!*l || (term_nhist && !strcmp(term_hist[term_nhist - 1], l))) { term_pos = term_nhist; return; }
+    if (term_nhist == NHIST) { memmove(term_hist[0], term_hist[1], (NHIST - 1) * 256); term_nhist--; }
+    strncpy(term_hist[term_nhist], l, 255);
+    term_hist[term_nhist++][255] = 0;
+    term_pos = term_nhist;
+}
+
 static void term_key(window_t *w, int k) {
     term_t *t = w->data;
+    if (k == KEY_UP || k == KEY_DOWN) { term_rappeler(t, k == KEY_UP ? -1 : 1); return; }
+    if (k == KEY_CTRL + 'v') {
+        for (const char *p = presse_texte(); *p && *p != '\n' && t->ilen < (int)sizeof t->input - 3;) t->input[t->ilen++] = *p++;
+        t->input[t->ilen] = 0;
+        return;
+    }
     if (k == '\b') { if (t->ilen) { t->ilen = utf8_prev(t->input, t->ilen); t->input[t->ilen] = 0; } return; }
     if (k == '\n') {
         char line[256];
         strcpy(line, t->input);
+        term_memoriser(line);
         uint8_t c = t->cur; t->cur = 15;
         term_write(w, t->input, t->ilen);
         t->cur = c;

@@ -5,15 +5,17 @@
 #include "net.h"
 #include "son.h"
 #include "vfs.h"
+#include "reglages.h"
 
-enum { C_APPARENCE, C_FOND, C_DOCK, C_ECRAN, C_SON, C_CLAVIER, C_HEURE, C_RESEAU, C_APROPOS, NB_CAT };
+enum { C_APPARENCE, C_FOND, C_DOCK, C_ECRAN, C_SON, C_CLAVIER, C_HEURE, C_RESEAU, C_APROPOS, C_SECURITE, NB_CAT };
 static const struct { const char *nom; uint32_t couleur; } CAT[NB_CAT] = {
     { "Apparence",     RGB(58, 112, 246) }, { "Fond d'écran",   RGB(30, 170, 200) }, { "Bureau et Dock", RGB(90, 96, 120) },
     { "Affichage",     RGB(150, 84, 220) }, { "Son",            RGB(226, 76, 110) }, { "Clavier",        RGB(120, 124, 140) },
     { "Date et heure", RGB(214, 122, 16) }, { "Réseau",         RGB(22, 148, 112) }, { "À propos",       RGB(70, 80, 160) },
+    { "Sécurité",      RGB(180, 60, 60) },
 };
 
-enum { A_RIEN, A_CAT, A_SOMBRE, A_CLAIR, A_ACCENT, A_BASCULE, A_FOND, A_DOCK, A_MODE, A_LUMIERE, A_VOLUME, A_AZERTY, A_FUSEAU, A_VEILLE };
+enum { A_RIEN, A_CAT, A_SOMBRE, A_CLAIR, A_ACCENT, A_BASCULE, A_FOND, A_DOCK, A_MODE, A_LUMIERE, A_VOLUME, A_AZERTY, A_FUSEAU, A_VEILLE, A_CHAMP, A_POSER, A_RETIRER, A_VERROU };
 typedef struct { rect_t r; int action, arg; bool *b; } zone_t;
 #define MAX_ZONES 64
 typedef struct {
@@ -22,6 +24,8 @@ typedef struct {
     int survol;
     rect_t glissiere; int glisse;          /* A_LUMIERE ou A_VOLUME en cours de glissement */
     surface_t *vignettes[NB_FONDS];
+    char champ[2][32]; int ncar[2], actif;       /* code : ancien, nouveau */
+    char message[80];
 } reg_t;
 static window_t *fenetre;
 
@@ -93,6 +97,8 @@ static const struct { int v; const char *nom; } FUSEAUX[] = {
     { -8, "Los Angeles" }, { -5, "New York" }, { -3, "Brasilia" }, { 0, "Londres" }, { 1, "Paris" }, { 2, "Athènes" },
     { 3, "Moscou" }, { 4, "Dubaï" }, { 8, "Pékin" }, { 9, "Tokyo" }, { 11, "Nouméa" }, { -10, "Tahiti" },
 };
+
+static int champ_code(reg_t *g, surface_t *s, int x, int y, int l, int i, const char *nom);
 
 /* ---------- les pages ---------- */
 static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
@@ -198,11 +204,11 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
         draw_text(s, font_bold, x, y, "Raccourcis", T->texte);
         y += 26;
         static const char *r[][2] = {
-            { "Ouvrir le menu", "touche Windows" }, { "Rechercher", "Ctrl + Espace" }, { "Changer de fenêtre", "Alt + Tab" },
+            { "Ouvrir le menu", "touche Windows" }, { "Vue d'ensemble", "Alt + Espace ou coin haut gauche" }, { "Rechercher", "Ctrl + Espace" }, { "Changer de fenêtre", "Alt + Tab" },
             { "Placer la fenêtre", "Ctrl + flèches" }, { "Fermer la fenêtre", "Ctrl + Q" }, { "Palette de BTNav", "Ctrl + K" },
             { "Nouvel onglet / fermer", "Ctrl + T / Ctrl + W" },
         };
-        for (int i = 0; i < 7; i++) y += info(s, x, y, l, r[i][0], r[i][1]);
+        for (int i = 0; i < 8; i++) y += info(s, x, y, l, r[i][0], r[i][1]);
         break;
     }
     case C_HEURE: {
@@ -224,6 +230,20 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
         y += info(s, x, y, l, "Carte réseau", net.up ? net.card : "aucune");
         y += info(s, x, y, l, "Adresse IP", ip);
         y += ligne_bascule(g, s, x, y, l, "Mode avion", "Coupe le réseau", &net.avion);
+        break;
+    }
+    case C_SECURITE: {
+        y += info(s, x, y, l, "Écran verrouillé", P.code[0] ? "protégé par un code" : "sans code");
+        if (P.code[0]) y += champ_code(g, s, x, y, l, 0, "Code actuel");
+        y += champ_code(g, s, x, y, l, 1, P.code[0] ? "Nouveau code" : "Choisir un code (4 caractères au moins)");
+        choix_pastille(g, s, (rect_t){ x, y, 150, 32 }, "Enregistrer", true, A_POSER, 0);
+        if (P.code[0]) choix_pastille(g, s, (rect_t){ x + 158, y, 120, 32 }, "Retirer", false, A_RETIRER, 0);
+        choix_pastille(g, s, (rect_t){ x + l - 160, y, 160, 32 }, "Verrouiller", false, A_VERROU, 0);
+        y += 42;
+        draw_text(s, font_ui, x, y, g->message, T->texte);
+        y += 26;
+        draw_text(s, font_ui, x, y, "Ce code bloque l'écran, il ne chiffre pas le disque.", T->doux);
+        y += 24;
         break;
     }
     case C_APROPOS: {
@@ -248,6 +268,27 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
     }
     }
     return y - y0 + 16;
+}
+
+static int champ_code(reg_t *g, surface_t *s, int x, int y, int l, int i, const char *nom) {
+    const theme_t *T = theme_ui();
+    carte(s, (rect_t){ x, y, l, 68 });
+    texte(s, x + 14, y + 8, nom, T->texte);
+    rect_t c = { x + 14, y + 32, l - 28, 28 };
+    fill_round(s, c.x, c.y, c.w, c.h, 8, T->fond);
+    if (g->actif == i) stroke_round(s, c.x, c.y, c.w, c.h, 8, accent());
+    for (int k = 0; k < g->ncar[i] && k < 24; k++) fill_circle(s, c.x + 14 + k * 11, c.y + 14, 4, T->texte);
+    zone(g, c, A_CHAMP, i, 0);
+    return 76;
+}
+
+static void poser_code(reg_t *g, bool retirer) {
+    g->champ[0][g->ncar[0]] = 0; g->champ[1][g->ncar[1]] = 0;
+    if (P.code[0] && !code_bon(g->champ[0])) strcpy(g->message, "L'ancien code n'est pas le bon.");
+    else if (retirer) { code_definir(""); strcpy(g->message, "Code retiré."); }
+    else if (g->ncar[1] < 4) strcpy(g->message, "Il faut au moins 4 caractères.");
+    else { code_definir(g->champ[1]); strcpy(g->message, "Code enregistré."); }
+    memset(g->champ, 0, sizeof g->champ); g->ncar[0] = g->ncar[1] = 0;
 }
 
 static void peindre(window_t *w, surface_t *s, rect_t c) {
@@ -325,6 +366,10 @@ static void souris(window_t *w, int ev, int x, int y) {
         case A_AZERTY: P.azerty = z.arg; prefs_enregistrer(); break;
         case A_FUSEAU: P.fuseau = z.arg; prefs_enregistrer(); break;
         case A_VEILLE: P.veille = z.arg; prefs_enregistrer(); break;
+        case A_CHAMP: g->actif = z.arg; g->message[0] = 0; break;
+        case A_POSER: poser_code(g, false); break;
+        case A_RETIRER: poser_code(g, true); break;
+        case A_VERROU: reglages_verrouiller(); break;
         }
         wm_dirty();
         return;
@@ -346,6 +391,13 @@ static void molette(window_t *w, int dz) { reg_t *g = w->data; g->defil += dz * 
 
 static void touche(window_t *w, int k) {
     reg_t *g = w->data;
+    if (g->cat == C_SECURITE && k != KEY_UP && k != KEY_DOWN) {
+        int i = P.code[0] ? g->actif : 1;
+        if (k == '\b') { if (g->ncar[i]) g->ncar[i]--; }
+        else if (k == '\n') poser_code(g, false);
+        else if (k >= 32 && k < 127 && g->ncar[i] < 31) { g->champ[i][g->ncar[i]++] = k; g->message[0] = 0; }
+        return;
+    }
     if (k == KEY_DOWN) g->cat = (g->cat + 1) % NB_CAT, g->defil = 0;
     else if (k == KEY_UP) g->cat = (g->cat + NB_CAT - 1) % NB_CAT, g->defil = 0;
 }
@@ -369,6 +421,7 @@ window_t *app_reglages(int categorie) {
     window_t *w = wm_open("Réglages", ICON_REGLAGES, l, h);
     reg_t *g = kcalloc(sizeof *g);
     g->cat = categorie >= 0 && categorie < NB_CAT ? categorie : 0;
+    g->actif = 1;
     w->data = g;
     w->paint = peindre; w->mouse = souris; w->hover = survol; w->scroll = molette; w->key = touche; w->on_close = fermeture;
     fenetre = w;
