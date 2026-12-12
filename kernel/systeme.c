@@ -24,9 +24,20 @@ static const struct { const char *nom; size_t off; bool booleen; int min, max; }
 #define B(n) { #n, __builtin_offsetof(prefs_t, n), true, 0, 1 }
 #define E(n, a, z) { #n, __builtin_offsetof(prefs_t, n), false, a, z }
     B(sombre), B(transparence), B(loupe), B(masquer), B(aimant), B(icones), B(h24), B(nuit), B(azerty),
-    E(accent, 0, NB_ACCENTS - 1), E(fond, 0, NB_FONDS - 1), E(dock, 0, 2), E(luminosite, 30, 100), E(fuseau, -12, 14),
+    E(accent, 0, NB_ACCENTS - 1), E(fond, 0, NB_FONDS), E(dock, 0, 2), E(luminosite, 30, 100), E(fuseau, -12, 14),
 };
 #define NB_CLES (int)(sizeof CLES / sizeof *CLES)
+
+static char presse[4096];
+void presse_copier(const char *t, int n) {
+    if (n > (int)sizeof presse - 1) {
+        n = sizeof presse - 1;
+        while (n > 0 && ((uint8_t)t[n] & 0xC0) == 0x80) n--;        /* pas au milieu d'une lettre */
+    }
+    memcpy(presse, t, n);
+    presse[n] = 0;
+}
+const char *presse_texte(void) { return presse; }
 
 static void appliquer(void) {
     kbd_azerty = P.azerty;
@@ -39,6 +50,10 @@ void prefs_lire(void) {
         const char *p = (const char *)f->data, *fin = p + f->size;
         while (p < fin) {
             const char *e = p; while (e < fin && *e != '\n') e++;
+            if (e - p > 6 && !strncmp(p, "image ", 6)) {
+                int n = e - p - 6 < (int)sizeof P.image - 1 ? e - p - 6 : (int)sizeof P.image - 1;
+                memcpy(P.image, p + 6, n); P.image[n] = 0;
+            }
             for (int i = 0; i < NB_CLES; i++) {
                 int n = strlen(CLES[i].nom);
                 if (e - p <= n + 1 || strncmp(p, CLES[i].nom, n) || p[n] != ' ') continue;
@@ -58,12 +73,13 @@ void prefs_lire(void) {
 }
 
 void prefs_enregistrer(void) {
-    char t[600];
+    char t[800];
     int n = 0;
     for (int i = 0; i < NB_CLES; i++) {
         const char *src = (const char *)&P + CLES[i].off;
         n += snprintf(t + n, sizeof t - n, "%s %d\n", CLES[i].nom, CLES[i].booleen ? *(const bool *)src : *(const int *)src);
     }
+    if (P.image[0]) n += snprintf(t + n, sizeof t - n, "image %s\n", P.image);
     appliquer();
     vfs_write(FICHIER, t, n);
     wm_dirty();

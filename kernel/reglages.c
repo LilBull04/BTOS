@@ -143,9 +143,9 @@ static void dessiner_panneau(surface_t *s, surface_t *flou) {
     for (int i = 0; i < 4; i++) {
         rect_t r = rond(i);
         int x = r.x + 20, y = r.y + 20;
-        uint32_t c = i == 0 ? (encre() & 0xFFFFFF) | 0x70000000u : encre();
+        uint32_t c = encre();
         fill_round(s, r.x, r.y, r.w, r.h, 20, voile());
-        if (i == 0) {                                     /* capture (pas encore) */
+        if (i == 0) {                                     /* capture d'écran */
             stroke_round(s, x - 8, y - 7, 16, 14, 3, c);
             stroke_round(s, x - 3, y - 3, 6, 6, 3, c);
         }
@@ -243,7 +243,7 @@ bool reglages_clic(int x, int y) {
     if (!ouvert) return false;
     if (!dans(panneau(), x, y)) { ouvert = false; return false; }
 
-    if (dans(rond(0), x, y)) wm_notify("Capture d'écran : pas encore disponible.");
+    if (dans(rond(0), x, y)) { ouvert = false; wm_capturer(); }
     if (dans(rond(1), x, y)) { ouvert = false; app_reglages(-1); }
     if (dans(rond(2), x, y)) { ouvert = false; verrou = true; }
     if (dans(rond(3), x, y)) { ouvert = false; power_off(); }

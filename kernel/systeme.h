@@ -17,6 +17,7 @@ typedef struct {
     int dock;               /* 0 petit, 1 moyen, 2 grand */
     int luminosite;         /* 30..100 % */
     int fuseau;             /* décalage en heures par rapport à UTC */
+    char image[128];        /* image choisie comme fond (fond == NB_FONDS) */
 } prefs_t;
 extern prefs_t P;
 
@@ -28,6 +29,9 @@ uint32_t accent(void);
 /* couleurs du thème en cours */
 typedef struct { uint32_t fond, panneau, carte, solide, texte, doux, ligne; } theme_t;
 const theme_t *theme_ui(void);
+
+void presse_copier(const char *t, int n);      /* presse-papiers commun à toutes les applications */
+const char *presse_texte(void);
 
 void prefs_lire(void);              /* au démarrage */
 void prefs_enregistrer(void);       /* et applique (clavier, fuseau) */

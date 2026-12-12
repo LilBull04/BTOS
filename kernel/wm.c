@@ -9,6 +9,7 @@
 #include "logo.h"
 #include "systeme.h"
 #include "surcouches.h"
+#include "images.h"
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
@@ -17,6 +18,7 @@ static int mx, my;
 static uint8_t mbtn;
 static bool dirty = true;
 static bool dock_cache = true;     /* masquage automatique : le dock est rentré */
+static bool capture_demandee;
 static int aimant;                /* zone visée pendant qu'on déplace une fenêtre */
 static int last_minute = -1;
 
@@ -66,7 +68,18 @@ rect_t wm_client(window_t *w) {
 void wm_refaire_fond(void) {
     if (!wall) wall = surface_new(screen.w, screen.h);
     if (!wall_blur) wall_blur = surface_new(screen.w, screen.h);
-    fond_dessiner(wall, P.fond);
+    bool image = false;
+    if (P.fond == NB_FONDS) {
+        int iw, ih;
+        uint32_t *px = image_charger(P.image, &iw, &ih);
+        if (px) {
+            memset(wall->px, 0, screen.w * screen.h * 4);
+            image_dessiner(wall, (rect_t){ 0, 0, screen.w, screen.h }, px, iw, ih, true);
+            kfree(px);
+            image = true;
+        }
+    }
+    if (!image) fond_dessiner(wall, P.fond < NB_FONDS ? P.fond : 0);
     memcpy(wall_blur->px, wall->px, screen.w * screen.h * 4);
     blur(wall_blur, 22, 3);
     dirty = true;
@@ -227,6 +240,25 @@ static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
         icon_base(s, x, y, sz, RGB(40, 46, 60), RGB(14, 16, 24));
         static const int px[7] = { 14, 30, 40, 50, 60, 70, 86 }, py[7] = { 58, 58, 30, 76, 42, 58, 58 };
         for (int k = 0; k < 6; k++) brush(s, x + u * px[k] / 100, y + u * py[k] / 100, x + u * px[k + 1] / 100, y + u * py[k + 1] / 100, lw, RGB(90, 230, 150));
+        break;
+    }
+    case ICON_IMAGE: {                       /* paysage dans un cadre */
+        icon_base(s, x, y, sz, RGB(250, 251, 255), RGB(212, 220, 240));
+        fill_round(s, x + u * 14 / 100, y + u * 18 / 100, u * 72 / 100, u * 64 / 100, u / 14 + 1, RGB(120, 190, 245));
+        fill_circle(s, x + u * 66 / 100, y + u * 34 / 100, u * 8 / 100 + 1, RGB(255, 214, 90));
+        for (int k = 0; k < u * 30 / 100; k++)
+            fill_rect(s, x + u * 38 / 100 - k * 4 / 5, y + u * 50 / 100 + k, k * 8 / 5 + 1, 1, RGB(70, 150, 110));
+        for (int k = 0; k < u * 22 / 100; k++)
+            fill_rect(s, x + u * 62 / 100 - k, y + u * 58 / 100 + k, k * 2 + 1, 1, RGB(50, 120, 90));
+        fill_rect(s, x + u * 14 / 100, y + u * 78 / 100, u * 72 / 100, u * 4 / 100 + 1, RGB(50, 120, 90));
+        break;
+    }
+    case ICON_CORBEILLE: {
+        icon_base(s, x, y, sz, RGB(206, 212, 226), RGB(140, 148, 170));
+        fill_round(s, x + u * 30 / 100, y + u * 32 / 100, u * 40 / 100, u * 48 / 100, u / 14 + 1, RGB(250, 251, 255));
+        fill_round(s, x + u * 24 / 100, y + u * 24 / 100, u * 52 / 100, u * 7 / 100 + 1, 2, RGB(250, 251, 255));
+        fill_round(s, x + u * 41 / 100, y + u * 18 / 100, u * 18 / 100 + 1, u * 7 / 100 + 1, 2, RGB(250, 251, 255));
+        for (int k = 0; k < 3; k++) fill_rect(s, x + u * (39 + k * 10) / 100, y + u * 40 / 100, lw, u * 32 / 100, RGB(150, 158, 182));
         break;
     }
     case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
@@ -461,6 +493,8 @@ void wm_lancer(const char *t) {
     else if (!strncmp(t, "reg:", 4)) app_reglages(t[4] - '0');
     else if (!strcmp(t, "app:calc")) app_calculatrice();
     else if (!strcmp(t, "app:moniteur")) app_moniteur();
+    else if (!strcmp(t, "app:images")) { vfs_mkdir("/Images"); app_files("/Images"); }
+    else if (!strcmp(t, "app:capture")) wm_capturer();
     else {
         vfs_file_t *f = vfs_find(t);
         if (f && f->is_dir) app_files(t); else open_path(t, 0);
@@ -665,6 +699,8 @@ void wm_notify(const char *text) {
 }
 const char *wm_notification(int i) { return i >= 0 && i < nhisto ? histo[i] : 0; }
 
+void wm_capturer(void) { capture_demandee = true; dirty = true; }
+
 static void redraw(void) {
     paint_desktop();
     for (window_t *w = windows; w; w = w->next) if (!w->minimized) paint_window(w);
@@ -676,11 +712,16 @@ static void redraw(void) {
     paint_dock();
     sur_dessiner(&screen);
     reglages_dessiner(&screen, wall_blur);
+    if (capture_demandee) {                                  /* sans curseur, avant luminosité et mode nuit */
+        capture_demandee = false;
+        if (!capture_enregistrer(&screen)) wm_notify("Pas assez de mémoire pour la capture.");
+        dirty = true;
+    }
     if (!reglages_verrouille()) paint_notif();
     reglages_filtre(&screen);
     gfx_present();
     paint_cursor();
-    dirty = false;
+    dirty = capture_demandee;
 }
 
 /* ======================================================= événements */
@@ -743,7 +784,15 @@ static void on_down(int x, int y, bool dbl) {
 }
 
 static void on_droit(int x, int y) {
-    if (reglages_verrouille() || window_at(x, y) || in(dock_rect(), x, y)) return;
+    if (reglages_verrouille() || in(dock_rect(), x, y)) return;
+    window_t *f = window_at(x, y);
+    if (f) {
+        sur_fermer();
+        if (f != focused || f->next) wm_focus(f);
+        rect_t c = wm_client(f);
+        if (in(c, x, y) && f->mouse) f->mouse(f, EV_DROIT, x - c.x, y - c.y);
+        return;
+    }
     reglages_fermer();
     sur_droit(x, y);
 }
@@ -844,7 +893,8 @@ void wm_pump(void) {
     int k;
     while ((k = kbd_get()) >= 0) {
         if (reglages_touche(k)) { dirty = true; continue; }
-        if (k == KEY_SUPER) { sur_menu_basculer(); reglages_fermer(); }
+        if (k == KEY_CAPTURE) wm_capturer();
+        else if (k == KEY_SUPER) { sur_menu_basculer(); reglages_fermer(); }
         else if (sur_touche(k)) { }
         else if (k == KEY_CTRL + 'q') { if (focused && !focused->dialog) wm_close(focused); }
         else if (k >= KEY_PLACER_G && k <= KEY_PLACER_B) {

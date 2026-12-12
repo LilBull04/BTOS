@@ -25,6 +25,7 @@ static const appli_t APPS[] = {
     { "YouTube", ICON_YOUTUBE, "app:youtube" },     { "Chrome distant", ICON_REMOTE, "app:remote" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" }, { "Fenetre.exe", ICON_EXE, "/Programmes/fenetre.exe" },
     { "Installer", ICON_DISK, "app:installer" },    { "Écran", ICON_SCREEN, "app:screen" },
+    { "Images", ICON_IMAGE, "app:images" },         { "Capture", ICON_SCREEN, "app:capture" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" }, { "À propos", ICON_ABOUT, "app:about" },
 };
 #define NAPPS (int)(sizeof APPS / sizeof *APPS)
@@ -160,9 +161,9 @@ static const appli_t CTX[] = {
     { "Nouvelle note", ICON_NOTES, "app:notes" },          { "Ouvrir un terminal", ICON_TERMINAL, "app:terminal" },
     { "Voir les fichiers", ICON_FILES, "app:files" },      { "Changer le fond d'écran", ICON_REGLAGES, "reg:1" },
     { "Affichage et thème", ICON_SCREEN, "reg:0" },        { "Rechercher...", ICON_FILE, "ctx:recherche" },
-    { "Moniteur d'activité", ICON_MONITEUR, "app:moniteur" },
+    { "Moniteur d'activité", ICON_MONITEUR, "app:moniteur" }, { "Capture d'écran", ICON_IMAGE, "app:capture" },
 };
-#define NCTX 7
+#define NCTX 8
 static rect_t ctx_rect(void) {
     int x = cx, y = cy, l = 250, h = 12 + NCTX * 34;
     if (x + l > screen.w - 4) x = screen.w - 4 - l;

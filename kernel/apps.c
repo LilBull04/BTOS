@@ -9,6 +9,7 @@
 #include "jsrun.h"
 
 #include "systeme.h"
+#include "fichiers.h"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -492,114 +493,6 @@ window_t *app_terminal(void) {
     return w;
 }
 
-/* ================================================================ Fichiers */
-typedef struct { char dir[128]; int sel; } files_t;
-#define CELL_W 104
-#define CELL_H 100
-
-static int file_icon(vfs_file_t *f) {
-    if (f->is_dir) return ICON_FOLDER;
-    if (ends_with(f->name, ".exe")) return ICON_EXE;
-    if (ends_with(f->name, ".txt") || ends_with(f->name, ".md") || ends_with(f->name, ".ini")) return ICON_TEXT;
-    return ICON_FILE;
-}
-
-/* liste les entrées du dossier courant dans out[] ; renvoie leur nombre */
-static int files_list(files_t *fs, vfs_file_t **out, int max) {
-    int n = 0;
-    for (int pass = 0; pass < 2; pass++)                      /* dossiers d'abord */
-        for (int i = 0; i < vfs_count() && n < max; i++) {
-            vfs_file_t *f = vfs_get(i);
-            if (f->is_dir == (pass == 0) && vfs_in_dir(f->name, fs->dir)) out[n++] = f;
-        }
-    return n;
-}
-
-static rect_t files_cell(rect_t c, int i) {
-    int cols = (c.w - 24) / CELL_W; if (cols < 1) cols = 1;
-    return (rect_t){ 12 + (i % cols) * CELL_W, 64 + (i / cols) * CELL_H, CELL_W - 6, CELL_H - 6 };
-}
-
-static void files_paint(window_t *w, surface_t *s, rect_t c) {
-    files_t *fs = w->data;
-    /* barre d'outils */
-    fill_round(s, c.x, c.y, c.w, 46, 10, RGBA(255, 255, 255, 120));
-    button(s, (rect_t){ c.x + 8, c.y + 7, 40, 32 }, "<", false);
-    fill_round(s, c.x + 56, c.y + 7, c.w - 64, 32, 9, RGBA(255, 255, 255, 190));
-    char p[160]; snprintf(p, sizeof p, "C:%s", fs->dir);
-    for (char *q = p; *q; q++) if (*q == '/') *q = '\\';
-    draw_text(s, font_ui, c.x + 68, c.y + 7 + (32 - font_ui->height) / 2, p, TEXT);
-    /* contenu */
-    fill_round(s, c.x, c.y + 54, c.w, c.h - 54, 10, RGBA(255, 255, 255, 95));
-    vfs_file_t *items[64];
-    int n = files_list(fs, items, 64);
-    for (int i = 0; i < n; i++) {
-        rect_t r = files_cell(c, i);
-        r.x += c.x; r.y += c.y;
-        if (i == fs->sel) fill_round(s, r.x, r.y, r.w, r.h, 10, RGBA(80, 120, 255, 70));
-        draw_icon(s, file_icon(items[i]), r.x + (r.w - 48) / 2, r.y + 8, 48);
-        const char *name = vfs_basename(items[i]->name);
-        char shortn[40]; strncpy(shortn, name, 15);
-        if (strlen(name) > 14) strcpy(shortn + 12, "...");
-        draw_text_center(s, font_ui, (rect_t){ r.x, r.y + 62, r.w, 22 }, shortn, TEXT);
-    }
-    char st[48]; snprintf(st, sizeof st, "%d élément%s", n, n > 1 ? "s" : "");
-    draw_text(s, font_ui, c.x + 14, c.y + c.h - font_ui->height - 8, st, RGBA(20, 24, 40, 160));
-}
-
-static void files_go(window_t *w, const char *dir) {
-    files_t *fs = w->data;
-    strncpy(fs->dir, dir, sizeof fs->dir);
-    fs->sel = -1;
-    snprintf(w->title, sizeof w->title, "Fichiers — %s", strcmp(dir, "/") ? vfs_basename(dir) : "Ordinateur");
-}
-
-static void files_up(window_t *w) {
-    files_t *fs = w->data;
-    char p[128]; path_resolve(fs->dir, "..", p, sizeof p);
-    files_go(w, p);
-}
-
-static void files_mouse(window_t *w, int ev, int x, int y) {
-    files_t *fs = w->data;
-    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
-    rect_t c = wm_client(w);
-    if (in_r((rect_t){ 8, 7, 40, 32 }, x, y)) { files_up(w); return; }
-    vfs_file_t *items[64];
-    int n = files_list(fs, items, 64);
-    fs->sel = -1;
-    for (int i = 0; i < n; i++)
-        if (in_r(files_cell(c, i), x, y)) {
-            fs->sel = i;
-            if (ev == EV_DBLCLICK) {
-                if (items[i]->is_dir) files_go(w, items[i]->name);
-                else open_path(items[i]->name, 0);
-            }
-            return;
-        }
-}
-
-static void files_key(window_t *w, int k) {
-    files_t *fs = w->data;
-    vfs_file_t *items[64];
-    int n = files_list(fs, items, 64);
-    if (k == '\b') files_up(w);
-    else if (k == KEY_RIGHT || k == KEY_DOWN) fs->sel = fs->sel + 1 < n ? fs->sel + 1 : n - 1;
-    else if (k == KEY_LEFT || k == KEY_UP) fs->sel = fs->sel > 0 ? fs->sel - 1 : 0;
-    else if (k == '\n' && fs->sel >= 0 && fs->sel < n) {
-        if (items[fs->sel]->is_dir) files_go(w, items[fs->sel]->name);
-        else open_path(items[fs->sel]->name, 0);
-    }
-}
-
-window_t *app_files(const char *dir) {
-    window_t *w = wm_open("Fichiers", ICON_FILES, 640, 440);
-    w->data = kcalloc(sizeof(files_t));
-    w->paint = files_paint; w->mouse = files_mouse; w->key = files_key;
-    files_go(w, dir);
-    return w;
-}
-
 /* ================================================================ Bloc-notes */
 #define NOTE_MAX 16384
 typedef struct { char path[128]; char *buf; int len, cur; bool modified; } notes_t;
@@ -663,6 +556,30 @@ static void notes_save(window_t *w) {
 
 static void notes_key(window_t *w, int k) {
     notes_t *n = w->data;
+    if (k == KEY_CTRL + 's') { notes_save(w); return; }
+    if (k == KEY_CTRL + 'c' || k == KEY_CTRL + 'x') {          /* la ligne du curseur */
+        int d = n->cur, f = n->cur;
+        while (d > 0 && n->buf[d - 1] != '\n') d--;
+        while (f < n->len && n->buf[f] != '\n') f++;
+        presse_copier(n->buf + d, f - d);
+        if (k == KEY_CTRL + 'x') {
+            if (f < n->len) f++;
+            memmove(n->buf + d, n->buf + f, n->len - f);
+            n->len -= f - d; n->cur = d; n->modified = true;
+        }
+        return;
+    }
+    if (k == KEY_CTRL + 'a') { presse_copier(n->buf, n->len); wm_notify("Toute la note est copiée."); return; }
+    if (k == KEY_CTRL + 'v') {
+        const char *p = presse_texte();
+        int l = strlen(p);
+        if (l && n->len + l < NOTE_MAX - 4) {
+            memmove(n->buf + n->cur + l, n->buf + n->cur, n->len - n->cur);
+            memcpy(n->buf + n->cur, p, l);
+            n->len += l; n->cur += l; n->modified = true;
+        }
+        return;
+    }
     if (k == KEY_LEFT) n->cur = utf8_prev(n->buf, n->cur);
     else if (k == KEY_RIGHT) { if (n->cur < n->len) { const char *p = n->buf + n->cur; utf8_next(&p); n->cur = p - n->buf; } }
     else if (k == KEY_HOME) { while (n->cur > 0 && n->buf[n->cur - 1] != '\n') n->cur--; }
@@ -798,6 +715,7 @@ void open_path(const char *path, window_t *console) {
     if (!strcmp(path, "/") || (f && f->is_dir)) { app_files(path); return; }
     if (!f) { wm_message_box("Fichier introuvable", path); return; }
     if (ends_with(path, ".exe")) { pe_run(path, console); return; }
+    if (est_image(path)) { app_visionneuse(path); return; }
     app_notes(path);
 }
 

@@ -50,7 +50,7 @@ void timer_init(void);
 void sleep_ms(uint32_t ms);
 
 enum { KEY_UP = 0x100, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_DEL, KEY_SUPER, KEY_CTRL = 0x200 /* + lettre : Ctrl+K... */,
-       KEY_ALTTAB = 0x300, KEY_ALT_FIN, KEY_CHERCHER, KEY_PLACER_G, KEY_PLACER_D, KEY_PLACER_H, KEY_PLACER_B };
+       KEY_ALTTAB = 0x300, KEY_ALT_FIN, KEY_CHERCHER, KEY_PLACER_G, KEY_PLACER_D, KEY_PLACER_H, KEY_PLACER_B, KEY_CAPTURE };
 void kbd_init(void);
 int  kbd_get(void);
 void kbd_inject(uint8_t scancode);          /* clavier USB : code « jeu 1 » (0xE0 pour les touches étendues) */                       /* -1 si vide ; sinon caractère Latin-1 ou KEY_* */

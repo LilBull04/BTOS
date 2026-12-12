@@ -935,6 +935,20 @@ static void touche(window_t *w, int k) {
     if (k == KEY_CTRL + 't') { nouvel_onglet(c, HOME); return; }
     if (k == KEY_CTRL + 'w') { fermer_onglet(c, c->vu[c->actif]); return; }
     if (k == KEY_CTRL + 'l') { saisir_adresse(c); return; }
+    if (k == KEY_CTRL + 'c') {
+        const char *a = c->addr_saisie ? c->addr : page_url(courant(c));
+        presse_copier(a, strlen(a));
+        wm_notify("Adresse copiée.");
+        return;
+    }
+    if (k == KEY_CTRL + 'v') {
+        for (const char *p = presse_texte(); *p;) {
+            int car = utf8_next(&p);
+            if (car == '\n' || car == '\r') break;
+            touche(w, car < 256 ? car : '?');
+        }
+        return;
+    }
     if (k >= KEY_CTRL) return;
     browser_t *b = courant(c);
     if (c->addr_saisie) {
