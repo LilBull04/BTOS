@@ -31,6 +31,8 @@ bool ahci_rw(disk_t *d, uint64_t lba, int count, void *buf, bool write);
 int  usb_init(disk_t *out, int max);                                      /* une seule fois ; renvoie le nombre de clés */
 bool usb_rw(disk_t *d, uint64_t lba, int count, void *buf, bool write);
 bool usb_started(void);
+int  usb_rescan(disk_t *out, int max);                                    /* périphériques branchés depuis */
+void usb_poll(void);                                                      /* claviers et souris : à chaque tour */
 int  disk_scan_usb(void);                                                 /* ata.c : ajoute les clés à la liste */
 
 /* ---------------------------------------------------------------- fat.c */

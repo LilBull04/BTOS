@@ -42,6 +42,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 - [x] Installateur (menu « Installer BTOS sur le disque » ou `disque installer`) ; C:\ est enregistré sur le disque
 - [x] Clés USB (xHCI + stockage de masse) : commande `usb`, la clé FAT32 apparaît dans C:\USB, `usb ejecter`
   (test QEMU : `-device qemu-xhci,id=x -drive if=none,id=k,file=cle.img,format=raw -device usb-storage,bus=x.0,drive=k -boot d`)
+- [x] Claviers et souris USB (protocole boot, répétition des touches), USB démarré automatiquement
 - [x] Terminal : `disque`, `md`, `del`, `echo texte > fichier`
 
 ## Priorité : web moderne et jeux en ligne
@@ -66,7 +67,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | Pagination (mémoire virtuelle) | | prérequis pour isoler les programmes |
 | Multitâche (plusieurs programmes en même temps) | | ordonnanceur + changement de contexte |
 | Anneau 3 pour les .exe + appels système | | un .exe qui plante ne doit plus faire planter l'OS |
-| Pilote disque (ATA/AHCI) + système de fichiers FAT32 | LilBull04 (+ son Claude) | IDE + SATA (AHCI) + clés USB (xHCI) + FAT32 + installation faits (v0.11) ; restent NVMe, clavier/souris USB, exFAT, UEFI |
+| Pilote disque (ATA/AHCI) + système de fichiers FAT32 | LilBull04 (+ son Claude) | IDE + SATA (AHCI) + clés USB (xHCI) + FAT32 + installation faits (v0.11) ; clavier et souris USB faits ; restent NVMe, hubs USB, exFAT, UEFI |
 | Démarrage UEFI (PCs récents) | | aujourd'hui : BIOS/Legacy uniquement |
 
 ## v0.3 — vrais programmes Windows
