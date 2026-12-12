@@ -46,22 +46,31 @@ void nom_libre(const char *dir, const char *nom, char *out, int max) {
     }
 }
 
-/* copie un fichier ou un dossier entier vers un nouveau chemin */
+/* copie un fichier ou un dossier entier vers un nouveau chemin. Tout ou rien : si un seul élément
+ * ne peut pas être copié (stockage plein, chemin trop long), la copie partielle est retirée et la
+ * fonction répond faux, pour qu'un déplacement n'efface jamais l'original. */
 bool copier_vers(const char *source, const char *dest) {
     vfs_file_t *f = vfs_find(source);
-    if (!f) return false;
-    int ls = strlen(source);
+    if (!f || vfs_find(dest)) return false;
+    int ls = strlen(source), ld = strlen(dest);
     if (!strnicmp(dest, source, ls) && (dest[ls] == '/' || !dest[ls])) return false;    /* un dossier dans lui-même */
+    if (ld > 126) return false;
     if (!f->is_dir) return vfs_write(dest, f->data, f->size) != 0;
-    if (!vfs_mkdir(dest)) return false;
     int n = vfs_count();                                   /* seulement ce qui existait avant la copie */
+    for (int i = 0; i < n; i++) {                          /* on vérifie d'abord que tous les chemins tiennent */
+        const char *nom = vfs_get(i)->name;
+        if (!strnicmp(nom, source, ls) && nom[ls] == '/' && ld + (int)strlen(nom + ls) > 126) return false;
+    }
+    if (!vfs_mkdir(dest)) return false;
     for (int i = 0; i < n; i++) {
         vfs_file_t *e = vfs_get(i);
         if (strnicmp(e->name, source, ls) || e->name[ls] != '/') continue;
         char d[128];
         snprintf(d, sizeof d, "%s%s", dest, e->name + ls);
-        if (e->is_dir) vfs_mkdir(d);
-        else vfs_write(d, e->data, e->size);
+        if (e->is_dir ? !vfs_mkdir(d) : !vfs_write(d, e->data, e->size)) {
+            vfs_remove(dest);
+            return false;
+        }
     }
     return true;
 }
@@ -109,6 +118,7 @@ void jeter(const char *chemin) {
     nom_libre(CORBEILLE, vfs_basename(chemin), d, sizeof d);
     char orig[128]; strncpy(orig, chemin, sizeof orig - 1); orig[sizeof orig - 1] = 0;
     if (copier_vers(orig, d)) { vfs_remove(orig); noter_origine(d, orig); }
+    else wm_notify("Impossible de mettre à la corbeille : rien n'a été supprimé.");
 }
 
 static void restaurer(const char *chemin) {
@@ -243,6 +253,7 @@ static void valider_saisie(window_t *w) {
         if (vfs_find(d) && stricmp(d, orig)) { wm_notify("Ce nom est déjà pris."); return; }
         if (!stricmp(d, orig)) return;                       /* seule la casse change : le système l'ignore */
         if (copier_vers(orig, d)) vfs_remove(orig);
+        else wm_notify("Impossible de renommer.");
     } else if (mode == 2) {
         nom_libre(g->dir, g->saisie, d, sizeof d);
         vfs_mkdir(d);
