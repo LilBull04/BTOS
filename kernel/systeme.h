@@ -11,6 +11,8 @@ typedef struct {
     bool icones;            /* icônes sur le bureau */
     bool h24;               /* horloge sur 24 heures */
     bool nuit;              /* moins de bleu */
+    bool widgets;           /* horloge, agenda et mémoire posés sur le bureau */
+    int veille;             /* verrouillage après N minutes sans rien faire (0 : jamais) */
     bool azerty;
     int accent;             /* 0..NB_ACCENTS-1 */
     int fond;               /* 0..NB_FONDS-1 */

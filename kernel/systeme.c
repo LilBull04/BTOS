@@ -7,7 +7,7 @@
 #define FICHIER "/Reglages/systeme.txt"
 
 prefs_t P = { .sombre = false, .transparence = true, .loupe = true, .masquer = false, .aimant = true, .icones = true,
-              .h24 = true, .nuit = false, .azerty = true, .accent = 0, .fond = 0, .dock = 1, .luminosite = 100, .fuseau = 1 };
+              .h24 = true, .nuit = false, .widgets = true, .veille = 0, .azerty = true, .accent = 0, .fond = 0, .dock = 1, .luminosite = 100, .fuseau = 1 };
 
 const uint32_t ACCENTS[NB_ACCENTS] = { RGB(58, 112, 246), RGB(150, 84, 220), RGB(216, 76, 140), RGB(226, 76, 68),
                                        RGB(214, 122, 16), RGB(22, 148, 112) };
@@ -23,7 +23,7 @@ const theme_t *theme_ui(void) { return P.sombre ? &SOMBRE : &CLAIR; }
 static const struct { const char *nom; size_t off; bool booleen; int min, max; } CLES[] = {
 #define B(n) { #n, __builtin_offsetof(prefs_t, n), true, 0, 1 }
 #define E(n, a, z) { #n, __builtin_offsetof(prefs_t, n), false, a, z }
-    B(sombre), B(transparence), B(loupe), B(masquer), B(aimant), B(icones), B(h24), B(nuit), B(azerty),
+    B(sombre), B(transparence), B(loupe), B(masquer), B(aimant), B(icones), B(h24), B(nuit), B(widgets), B(azerty), E(veille, 0, 60),
     E(accent, 0, NB_ACCENTS - 1), E(fond, 0, NB_FONDS), E(dock, 0, 2), E(luminosite, 30, 100), E(fuseau, -12, 14),
 };
 #define NB_CLES (int)(sizeof CLES / sizeof *CLES)

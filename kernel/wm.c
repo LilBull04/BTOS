@@ -19,6 +19,7 @@ static uint8_t mbtn;
 static bool dirty = true;
 static bool dock_cache = true;     /* masquage automatique : le dock est rentré */
 static bool capture_demandee;
+static uint32_t derniere_action;
 static int aimant;                /* zone visée pendant qu'on déplace une fenêtre */
 static int last_minute = -1;
 
@@ -261,6 +262,15 @@ static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
         for (int k = 0; k < 3; k++) fill_rect(s, x + u * (39 + k * 10) / 100, y + u * 40 / 100, lw, u * 32 / 100, RGB(150, 158, 182));
         break;
     }
+    case ICON_JEUX: {                        /* manette */
+        icon_base(s, x, y, sz, RGB(255, 140, 90), RGB(214, 60, 110));
+        fill_round(s, x + u * 12 / 100, y + u * 30 / 100, u * 76 / 100, u * 40 / 100, u / 5 + 1, RGB(252, 252, 255));
+        fill_rect(s, x + u * 24 / 100, y + u * 47 / 100, u * 20 / 100, u * 6 / 100 + 1, RGB(214, 60, 110));
+        fill_rect(s, x + u * 31 / 100, y + u * 40 / 100, u * 6 / 100 + 1, u * 20 / 100, RGB(214, 60, 110));
+        fill_circle(s, x + u * 66 / 100, y + u * 45 / 100, u * 5 / 100 + 1, RGB(70, 90, 220));
+        fill_circle(s, x + u * 74 / 100, y + u * 56 / 100, u * 5 / 100 + 1, RGB(30, 160, 100));
+        break;
+    }
     case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
         icon_base(s, x, y, sz, RGB(44, 54, 104), RGB(14, 18, 44));
         logo_dessiner(s, x, y, sz);
@@ -463,6 +473,8 @@ static const launcher_t desk_items[] = {
     { "BTIA", ICON_AI, "app:ai" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "Calculatrice", ICON_CALC, "app:calc" },
+    { "Jeux", ICON_JEUX, "app:jeux" },
+    { "Corbeille", ICON_CORBEILLE, "/Corbeille" },
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" },
 };
@@ -493,6 +505,7 @@ void wm_lancer(const char *t) {
     else if (!strncmp(t, "reg:", 4)) app_reglages(t[4] - '0');
     else if (!strcmp(t, "app:calc")) app_calculatrice();
     else if (!strcmp(t, "app:moniteur")) app_moniteur();
+    else if (!strcmp(t, "app:jeux")) app_jeux();
     else if (!strcmp(t, "app:images")) { vfs_mkdir("/Images"); app_files("/Images"); }
     else if (!strcmp(t, "app:capture")) wm_capturer();
     else {
@@ -596,6 +609,53 @@ static void paint_desktop(void) {
         draw_text_center(&screen, font_ui, (rect_t){ tr.x + 1, tr.y + 1, tr.w, tr.h }, desk_items[i].label, RGBA(0, 0, 0, 140));
         draw_text_center(&screen, font_ui, tr, desk_items[i].label, RGB(255, 255, 255));
     }
+}
+
+static rect_t widget_heure(void) { return (rect_t){ screen.w - 236, 50, 224, 96 }; }
+static rect_t widget_agenda(void) { return (rect_t){ screen.w - 236, 156, 224, 196 }; }
+static rect_t widget_memoire(void) { return (rect_t){ screen.w - 236, 362, 224, 76 }; }
+static bool widgets_visibles(void) { return P.widgets && screen.w >= 900 && screen.h >= 600; }
+
+static void paint_widgets(void) {
+    if (!widgets_visibles()) return;
+    const theme_t *T = theme_ui();
+    rtc_time_t t; local_time(&t);
+    static const char *jours[] = { "Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi" };
+    static const char *mois[] = { "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre" };
+    char b[64];
+    rect_t r = widget_heure();
+    wm_verre(&screen, r, 20);
+    if (P.h24) snprintf(b, sizeof b, "%02d:%02d", t.hour, t.min);
+    else snprintf(b, sizeof b, "%d:%02d %s", t.hour % 12 ? t.hour % 12 : 12, t.min, t.hour < 12 ? "AM" : "PM");
+    draw_text_center(&screen, font_big, (rect_t){ r.x, r.y + 14, r.w, 36 }, b, T->texte);
+    snprintf(b, sizeof b, "%s %d %s", jours[weekday(t.year, t.month, t.day)], t.day, mois[(t.month - 1) % 12]);
+    draw_text_center(&screen, font_ui, (rect_t){ r.x, r.y + 58, r.w, 22 }, b, T->doux);
+
+    r = widget_agenda();                                     /* le mois en cours */
+    wm_verre(&screen, r, 20);
+    snprintf(b, sizeof b, "%s %d", mois[(t.month - 1) % 12], t.year);
+    if (b[0] >= 'a') b[0] -= 32;
+    draw_text(&screen, font_bold, r.x + 16, r.y + 12, b, accent());
+    static const int longueur[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int nb = longueur[t.month - 1] + (t.month == 2 && t.year % 4 == 0);
+    int debut = (weekday(t.year, t.month, 1) + 6) % 7;
+    for (int d = 1; d <= nb; d++) {
+        int k = debut + d - 1;
+        rect_t c = { r.x + 10 + (k % 7) * 29, r.y + 38 + (k / 7) * 25, 29, 23 };
+        if (d == t.day) fill_round(&screen, c.x + 3, c.y, 23, 23, 11, accent());
+        snprintf(b, sizeof b, "%d", d);
+        draw_text_center(&screen, font_ui, c, b, d == t.day ? RGB(255, 255, 255) : k % 7 >= 5 ? T->doux : T->texte);
+    }
+
+    r = widget_memoire();
+    wm_verre(&screen, r, 20);
+    draw_text(&screen, font_bold, r.x + 16, r.y + 12, "Mémoire", T->texte);
+    unsigned u = heap_used() >> 20, total = heap_total() >> 20;
+    snprintf(b, sizeof b, "%u / %u Mo", u, total);
+    draw_text(&screen, font_ui, r.x + r.w - 16 - text_width(font_ui, b), r.y + 12, b, T->doux);
+    fill_round(&screen, r.x + 16, r.y + 46, r.w - 32, 10, 5, T->ligne);
+    int l = total ? (int)((r.w - 32) * u / total) : 0;
+    fill_round(&screen, r.x + 16, r.y + 46, l < 10 ? 10 : l, 10, 5, accent());
 }
 
 static void paint_dock(void) {
@@ -703,6 +763,7 @@ void wm_capturer(void) { capture_demandee = true; dirty = true; }
 
 static void redraw(void) {
     paint_desktop();
+    paint_widgets();
     for (window_t *w = windows; w; w = w->next) if (!w->minimized) paint_window(w);
     if (aimant && drag_win) {                                /* où la fenêtre va se placer */
         rect_t z = zone_aimant(aimant);
@@ -777,6 +838,11 @@ static void on_down(int x, int y, bool dbl) {
             if (w->mouse) w->mouse(w, dbl ? EV_DBLCLICK : EV_DOWN, x - c.x, y - c.y);
         }
         return;
+    }
+    if (widgets_visibles()) {
+        if (in(widget_heure(), x, y)) { if (dbl) app_reglages(6); return; }
+        if (in(widget_agenda(), x, y)) { sur_calendrier_basculer(clock_rect()); return; }
+        if (in(widget_memoire(), x, y)) { if (dbl) app_moniteur(); return; }
     }
     sel_desk = -1;
     for (int i = 0; P.icones && i < NDESK; i++)
@@ -867,6 +933,7 @@ void wm_pump(void) {
     static int idle_depth;
     if (!idle_depth) { idle_depth++; for (int i = 0; i < nidle; i++) idle_fns[i](); idle_depth--; }
     while (mouse_get(&e)) {
+        derniere_action = ticks;
         mx += e.dx; my += e.dy;
         if (mx < 0) mx = 0;
         if (my < 0) my = 0;
@@ -892,6 +959,7 @@ void wm_pump(void) {
 
     int k;
     while ((k = kbd_get()) >= 0) {
+        derniere_action = ticks;
         if (reglages_touche(k)) { dirty = true; continue; }
         if (k == KEY_CAPTURE) wm_capturer();
         else if (k == KEY_SUPER) { sur_menu_basculer(); reglages_fermer(); }
@@ -908,6 +976,13 @@ void wm_pump(void) {
             }
         }
         else if (focused && !focused->minimized && focused->key) focused->key(focused, k);
+        dirty = true;
+    }
+
+    if (P.veille && !reglages_verrouille() && ticks - derniere_action > (uint32_t)P.veille * 6000) {
+        derniere_action = ticks;
+        sur_fermer();
+        reglages_verrouiller();
         dirty = true;
     }
 

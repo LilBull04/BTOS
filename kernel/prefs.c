@@ -13,7 +13,7 @@ static const struct { const char *nom; uint32_t couleur; } CAT[NB_CAT] = {
     { "Date et heure", RGB(214, 122, 16) }, { "Réseau",         RGB(22, 148, 112) }, { "À propos",       RGB(70, 80, 160) },
 };
 
-enum { A_RIEN, A_CAT, A_SOMBRE, A_CLAIR, A_ACCENT, A_BASCULE, A_FOND, A_DOCK, A_MODE, A_LUMIERE, A_VOLUME, A_AZERTY, A_FUSEAU };
+enum { A_RIEN, A_CAT, A_SOMBRE, A_CLAIR, A_ACCENT, A_BASCULE, A_FOND, A_DOCK, A_MODE, A_LUMIERE, A_VOLUME, A_AZERTY, A_FUSEAU, A_VEILLE };
 typedef struct { rect_t r; int action, arg; bool *b; } zone_t;
 #define MAX_ZONES 64
 typedef struct {
@@ -161,6 +161,7 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
         y += ligne_bascule(g, s, x, y, l, "Masquer automatiquement", "Il revient quand le pointeur touche le bas", &P.masquer);
         y += ligne_bascule(g, s, x, y, l, "Aligner les fenêtres sur les bords", "Glisser contre un bord ou Ctrl + flèches", &P.aimant);
         y += ligne_bascule(g, s, x, y, l, "Icônes sur le bureau", 0, &P.icones);
+        y += ligne_bascule(g, s, x, y, l, "Widgets sur le bureau", "Horloge, agenda et mémoire", &P.widgets);
         break;
     }
     case C_ECRAN: {
@@ -176,6 +177,12 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
                            screen.w == screen_modes[i][0] && screen.h == screen_modes[i][1], A_MODE, i);
         }
         y += 48 + ((n + col - 1) / col) * 38;
+        carte(s, (rect_t){ x, y, l, 76 });
+        texte(s, x + 14, y + 10, "Verrouiller l'écran après", T->texte);
+        static const struct { int m; const char *nom; } V[4] = { { 0, "Jamais" }, { 2, "2 min" }, { 5, "5 min" }, { 15, "15 min" } };
+        for (int i = 0; i < 4; i++)
+            choix_pastille(g, s, (rect_t){ x + 14 + i * 90, y + 36, 82, 30 }, V[i].nom, P.veille == V[i].m, A_VEILLE, V[i].m);
+        y += 84;
         break;
     }
     case C_SON:
@@ -317,6 +324,7 @@ static void souris(window_t *w, int ev, int x, int y) {
             break;
         case A_AZERTY: P.azerty = z.arg; prefs_enregistrer(); break;
         case A_FUSEAU: P.fuseau = z.arg; prefs_enregistrer(); break;
+        case A_VEILLE: P.veille = z.arg; prefs_enregistrer(); break;
         }
         wm_dirty();
         return;

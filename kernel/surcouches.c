@@ -26,6 +26,7 @@ static const appli_t APPS[] = {
     { "Bonjour.exe", ICON_EXE, "/Programmes/bonjour.exe" }, { "Fenetre.exe", ICON_EXE, "/Programmes/fenetre.exe" },
     { "Installer", ICON_DISK, "app:installer" },    { "Écran", ICON_SCREEN, "app:screen" },
     { "Images", ICON_IMAGE, "app:images" },         { "Capture", ICON_SCREEN, "app:capture" },
+    { "Jeux", ICON_JEUX, "app:jeux" },              { "Corbeille", ICON_CORBEILLE, "/Corbeille" },
     { "Lisez-moi", ICON_TEXT, "/Documents/Lisez-moi.txt" }, { "À propos", ICON_ABOUT, "app:about" },
 };
 #define NAPPS (int)(sizeof APPS / sizeof *APPS)
@@ -34,12 +35,12 @@ void sur_fermer(void) { ouvert = O_RIEN; choix = -1; }
 bool sur_ouverte(void) { return ouvert != O_RIEN; }
 
 /* ================================================================ menu principal */
-#define COL 4
+#define COL 5
 static rect_t menu_rect(void) {
     int h = 76 + ((NAPPS + COL - 1) / COL) * 84 + 62, bas = wm_bas_libre();
     if (bas < 84) bas = 84;
     int y = screen.h - bas - h - 4; if (y < 4) y = 4;
-    return (rect_t){ (screen.w - 448) / 2, y, 448, h };
+    return (rect_t){ (screen.w - 552) / 2, y, 552, h };
 }
 static rect_t menu_appli(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 16 + (i % COL) * 104, m.y + 74 + (i / COL) * 84, 100, 80 }; }
 static rect_t menu_champ(void) { rect_t m = menu_rect(); return (rect_t){ m.x + 20, m.y + 18, m.w - 40, 40 }; }
