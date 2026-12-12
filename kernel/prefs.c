@@ -167,6 +167,8 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
         y += 84;
         y += ligne_bascule(g, s, x, y, l, "Agrandissement au survol", 0, &P.loupe);
         y += ligne_bascule(g, s, x, y, l, "Masquer automatiquement", "Il revient quand le pointeur touche le bas", &P.masquer);
+        y += ligne_bascule(g, s, x, y, l, "Agrandir en plein écran", "Le Dock et la pastille laissent toute la place", &P.plein_ecran);
+        y += ligne_bascule(g, s, x, y, l, "Animations", "Ouverture, fermeture et Dock", &P.animations);
         y += ligne_bascule(g, s, x, y, l, "Aligner les fenêtres sur les bords", "Glisser contre un bord ou Ctrl + flèches", &P.aimant);
         y += ligne_bascule(g, s, x, y, l, "Icônes sur le bureau", 0, &P.icones);
         y += ligne_bascule(g, s, x, y, l, "Widgets sur le bureau", "Horloge, agenda et mémoire", &P.widgets);

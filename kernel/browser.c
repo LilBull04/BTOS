@@ -1938,6 +1938,37 @@ static void load_styles(window_t *w, browser_t *b) {
     wm_dirty();
 }
 
+/* certains services (DataDome, Cloudflare...) refusent tout ce qui n'est pas un navigateur complet */
+static bool protege_antirobot(int statut, const char *corps, int len) {
+    if (statut != 403 && statut != 429 && statut != 503) return false;
+    static const char *const signes[] = { "captcha-delivery", "enable JS and disable", "cf-challenge", "cf_chl_", "challenge-platform",
+                                          "Just a moment", "g-recaptcha", "hcaptcha", "Enable JavaScript and cookies" };
+    for (int i = 0; i + 8 < len && i < 60000; i++)
+        for (unsigned k = 0; k < sizeof signes / sizeof *signes; k++) {
+            const char *m = signes[k];
+            if (corps[i] != m[0]) continue;
+            int j = 1;
+            while (m[j] && i + j < len && corps[i + j] == m[j]) j++;
+            if (!m[j]) return true;
+        }
+    return false;
+}
+
+static void page_antirobot(browser_t *b, const char *hote) {
+    char h[1400];
+    int n = snprintf(h, sizeof h,
+        "<title>Vérification anti-robot</title><h1>Ce site bloque BTNav</h1>"
+        "<p><b>%.80s</b> passe par un service anti-robot qui n'accepte que les grands navigateurs. "
+        "Ce n'est pas une panne de BTNav, et il n'y a pas de réglage à changer.</p>"
+        "<h2>Ce que tu peux faire</h2><ul>"
+        "<li>Ouvrir cette adresse dans le navigateur de ton PC (nécessaire pour créer un compte ou se connecter).</li>"
+        "<li><a href=\"btos:distant\">Utiliser Chrome distant</a>, qui affiche le Chrome de ton PC dans BTOS.</li>"
+        "<li><a href=\"https://lite.duckduckgo.com/lite/?q=%.80s\">Chercher des pages à propos de ce site</a></li>"
+        "<li><a href=\"btos:accueil\">Retour à l'accueil</a></li></ul>", hote, hote);
+    set_html(b, h, n);
+    b->erreur = true;
+}
+
 static void load(browser_t *b, const char *url_in) {
     window_t *w = b->w;
     char url[512]; strncpy(url, url_in, sizeof url);
@@ -2009,6 +2040,12 @@ static void load(browser_t *b, const char *url_in) {
         if (!wm_alive(w)) { if (ok) kfree(r.body); return; }
         if (!ok) { error_page(b, "Impossible d'afficher la page", r.error, https ? url : 0); strcpy(b->status, "Erreur"); break; }
         b->secure = https;
+        if (protege_antirobot(r.status, (const char *)r.body, r.len)) {
+            page_antirobot(b, host);
+            strcpy(b->status, "Ce site n'accepte que les grands navigateurs");
+            kfree(r.body);
+            break;
+        }
         if (r.status >= 300 && r.status < 400 && r.location[0]) {
             char next[512];
             kfree(r.body);

@@ -19,7 +19,9 @@ static char code_saisi[32]; static int ncode; static bool code_faux;
 #define luminosite (P.luminosite)
 
 /* ------------------------------------------------------------- géométrie */
-static rect_t pastille(void) { return (rect_t){ screen.w - 106, 8, 96, 30 }; }
+static rect_t pastille(void) { return (rect_t){ screen.w - 162, 8, 152, 30 }; }
+static bool pastille_cachee;            /* une fenêtre en plein écran occupe la place */
+void reglages_cacher_pastille(bool oui) { pastille_cachee = oui; }
 static rect_t panneau(void) { return (rect_t){ screen.w - LARGEUR - 10, 46, LARGEUR, HAUTEUR }; }
 static rect_t zone(int x, int y, int w, int h) {
     rect_t p = panneau();
@@ -123,6 +125,12 @@ static void dessiner_pastille(surface_t *s, surface_t *flou) {
     rect_t p = pastille();
     verre(s, flou, p, 15, RGBA(20, 16, 40, 90));
     uint32_t c = RGB(255, 255, 255), eteint = RGBA(255, 255, 255, 90);
+    rtc_time_t t;
+    rtc_read(&t);
+    char heure[8];
+    snprintf(heure, sizeof heure, "%02d:%02d", (t.hour + tz_offset + 24) % 24, t.min);
+    draw_text(s, font_bold, p.x + 12, p.y + (p.h - font_bold->height) / 2, heure, c);
+    p.x += 56;
     icone(s, net.avion ? I_AVION : I_RESEAU, p.x + 22, p.y + 15, net.configured || net.avion ? c : eteint);
     haut_parleur(s, p.x + 48, p.y + 15, snd_present() && snd_volume() ? c : eteint);
     marche_arret(s, p.x + 76, p.y + 16, c);
@@ -218,7 +226,7 @@ static void dessiner_verrou(surface_t *s, surface_t *flou) {
 
 void reglages_dessiner(surface_t *s, surface_t *fond_flou) {
     if (verrou) { dessiner_verrou(s, fond_flou); return; }
-    dessiner_pastille(s, fond_flou);
+    if (!pastille_cachee || ouvert) dessiner_pastille(s, fond_flou);
     if (ouvert) dessiner_panneau(s, fond_flou);
 }
 
@@ -250,7 +258,7 @@ static void choisir_luminosite(int x) {
 void reglages_verrouiller(void);
 bool reglages_clic(int x, int y) {
     if (verrou) { if (!P.code[0]) verrou = false; return true; }
-    if (dans(pastille(), x, y)) { ouvert = !ouvert; return true; }
+    if ((!pastille_cachee || ouvert) && dans(pastille(), x, y)) { ouvert = !ouvert; return true; }
     if (!ouvert) return false;
     if (!dans(panneau(), x, y)) { ouvert = false; return false; }
 

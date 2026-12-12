@@ -17,11 +17,17 @@
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
+static void anim_depart(window_t *w, bool vers_dock);
+static void anim_ouvrir(window_t *w);
+static void anim_oublier(window_t *w);
+static bool plein_devant(void);
+static bool dock_peut_rentrer(void);
 static window_t *focused;
 static int mx, my;
 static uint8_t mbtn;
 static bool dirty = true;
-static bool dock_cache = true;     /* masquage automatique : le dock est rentré */
+static bool dock_cache = true;     /* masquage automatique : le dock doit rentrer */
+static int dock_pos = 1000;        /* 0 : sorti, 1000 : rentré sous l'écran */
 static bool capture_demandee;
 static uint32_t derniere_action;
 static uint32_t repos, debut_mesure;
@@ -70,7 +76,11 @@ bool wm_alive(window_t *w) {
     return false;
 }
 
+/* la fenêtre occupe tout l'écran (agrandie avec le réglage « plein écran ») */
+static bool plein(const window_t *w) { return w->maximized && !w->x && !w->y && w->w == screen.w && w->h == screen.h; }
+
 rect_t wm_client(window_t *w) {
+    if (plein(w)) return (rect_t){ 0, TITLE_H, w->w, w->h - TITLE_H };
     return (rect_t){ w->x + 8, w->y + TITLE_H, w->w - 16, w->h - TITLE_H - 8 };
 }
 
@@ -342,6 +352,7 @@ window_t *wm_open(const char *title, int icon, int w, int h) {
     if (win->y < 44) win->y = 44;               /* sinon la pastille du haut cache les boutons */
     cascade = (cascade + 1) % 6;
     win->resizable = true;
+    anim_ouvrir(win);
     if (!windows) windows = win;
     else { window_t *t = windows; while (t->next) t = t->next; t->next = win; }
     focused = win;
@@ -363,6 +374,8 @@ static window_t *top_visible(void) {
 
 void wm_close(window_t *w) {
     if (!wm_alive(w)) return;
+    anim_depart(w, false);
+    anim_oublier(w);
     w->closed = true;
     if (w->on_close) w->on_close(w);
     unlink(w);
@@ -377,6 +390,7 @@ void wm_close(window_t *w) {
 
 void wm_focus(window_t *w) {
     if (!w) return;
+    if (w->minimized) anim_ouvrir(w);
     w->minimized = false;
     unlink(w);
     if (!windows) windows = w;
@@ -386,6 +400,7 @@ void wm_focus(window_t *w) {
 }
 
 static rect_t zone_travail(void);
+static rect_t zone_aimant(int n);
 
 /* change la taille de l'écran et réarrange le bureau ; faux si la carte graphique refuse */
 bool wm_set_resolution(int w, int h) {
@@ -394,7 +409,7 @@ bool wm_set_resolution(int w, int h) {
     surface_free(wall); surface_free(wall_blur); wall = wall_blur = 0;
     wm_refaire_fond();
     for (window_t *t = windows; t; t = t->next) {
-        if (t->maximized) { rect_t z = zone_travail(); t->x = z.x; t->y = z.y; t->w = z.w; t->h = z.h; continue; }
+        if (t->maximized) { rect_t z = zone_aimant(3); t->x = z.x; t->y = z.y; t->w = z.w; t->h = z.h; continue; }
         if (t->w > screen.w - 12) t->w = screen.w - 12;
         if (t->h > screen.h - 86) t->h = screen.h - 86;
         if (t->x + t->w > screen.w - 6) t->x = screen.w - 6 - t->w;
@@ -414,6 +429,7 @@ static rect_t zone_travail(void) { return (rect_t){ 6, 44, screen.w - 12, screen
 
 /* 1 gauche, 2 droite, 3 plein écran, 4 haut-gauche, 5 haut-droite, 6 bas-gauche, 7 bas-droite */
 static rect_t zone_aimant(int n) {
+    if (n == 3 && P.plein_ecran) return (rect_t){ 0, 0, screen.w, screen.h };
     rect_t z = zone_travail();
     int g = (z.w - 6) / 2, h = (z.h - 6) / 2;
     switch (n) {
@@ -444,7 +460,7 @@ static void toggle_max(window_t *w) {
     if (w->maximized) { w->x = w->sx; w->y = w->sy; w->w = w->sw; w->h = w->sh; w->maximized = false; }
     else {
         w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h;
-        rect_t z = zone_travail();
+        rect_t z = zone_aimant(3);
         w->x = z.x; w->y = z.y; w->w = z.w; w->h = z.h;
         w->maximized = true;
     }
@@ -469,16 +485,17 @@ static int hit_title_btn(window_t *w, int x, int y) {
 static void paint_window(window_t *w) {
     bool foc = w == focused;
     int x = w->x, y = w->y, W = w->w, H = w->h;
-    shadow(&screen, x, y, W, H, WIN_RADIUS, foc ? 22 : 14, foc ? 70 : 40);
+    int R = plein(w) ? 0 : WIN_RADIUS;                     /* en plein écran : ni ombre ni coins ronds */
+    if (R) shadow(&screen, x, y, W, H, R, foc ? 22 : 14, foc ? 70 : 40);
     if (P.transparence) {
-        blit_round_from(&screen, wall_blur, x, y, W, H, WIN_RADIUS);             /* verre dépoli */
-        fill_round(&screen, x, y, W, H, WIN_RADIUS, P.sombre ? (foc ? RGBA(30, 32, 46, 224) : RGBA(30, 32, 46, 196))
+        blit_round_from(&screen, wall_blur, x, y, W, H, R);             /* verre dépoli */
+        fill_round(&screen, x, y, W, H, R, P.sombre ? (foc ? RGBA(30, 32, 46, 224) : RGBA(30, 32, 46, 196))
                                                               : (foc ? RGBA(255, 255, 255, 120) : RGBA(235, 240, 250, 95)));
-    } else fill_round(&screen, x, y, W, H, WIN_RADIUS, P.sombre ? (foc ? RGB(34, 36, 50) : RGB(30, 32, 44))
+    } else fill_round(&screen, x, y, W, H, R, P.sombre ? (foc ? RGB(34, 36, 50) : RGB(30, 32, 44))
                                                                  : (foc ? RGB(232, 234, 244) : RGB(222, 224, 234)));
-    fill_round(&screen, x, y, W, TITLE_H + 4, WIN_RADIUS, RGBA(255, 255, 255, P.sombre ? (foc ? 14 : 6) : foc ? 60 : 30));   /* reflet haut */
-    stroke_round(&screen, x, y, W, H, WIN_RADIUS, RGBA(255, 255, 255, P.sombre ? (foc ? 56 : 32) : foc ? 170 : 110));
-    stroke_round(&screen, x - 1, y - 1, W + 2, H + 2, WIN_RADIUS + 1, RGBA(0, 0, 0, 40));
+    fill_round(&screen, x, y, W, TITLE_H + 4, R, RGBA(255, 255, 255, P.sombre ? (foc ? 14 : 6) : foc ? 60 : 30));   /* reflet haut */
+    stroke_round(&screen, x, y, W, H, R, RGBA(255, 255, 255, P.sombre ? (foc ? 56 : 32) : foc ? 170 : 110));
+    stroke_round(&screen, x - 1, y - 1, W + 2, H + 2, R + 1, RGBA(0, 0, 0, 40));
 
     draw_icon(&screen, w->icon, x + 14, y + 10, 20);
     set_clip(&screen, (rect_t){ x, y, W - 34 * title_btn_count(w) - 10, TITLE_H });
@@ -630,6 +647,35 @@ static int pinned_for(window_t *w) {
 static int dock_taille(void) { return P.dock == 0 ? 36 : P.dock == 1 ? 46 : 56; }
 
 /* place les icônes ; sous le pointeur elles grossissent (et poussent leurs voisines) */
+/* la fenêtre du dessus, si elle est en plein écran */
+static bool plein_devant(void) {
+    window_t *d = 0;
+    for (window_t *t = windows; t; t = t->next) if (!t->minimized && !t->closed) d = t;
+    return d && plein(d);
+}
+static bool dock_peut_rentrer(void) { return P.masquer || plein_devant(); }
+
+/* fait avancer le glissement du dock vers sa place */
+static void dock_animer(void) {
+    static bool pouvait;
+    static int depart, but;
+    static uint32_t t0;
+    bool peut = dock_peut_rentrer();
+    if (peut && !pouvait && my < screen.h - 3) dock_cache = true;
+    pouvait = peut;
+    int cible = peut && dock_cache ? 1000 : 0;
+    if (dock_pos == cible) return;
+    if (cible != but) { but = cible; depart = dock_pos; t0 = ticks; }
+    int p = P.animations ? (int)(ticks - t0) * 1000 / 22 : 1000;
+    if (p >= 1000) dock_pos = cible;
+    else {
+        int reste = 1000 - p;                              /* départ vif, arrivée douce */
+        int doux = 1000 - reste * reste / 1000 * reste / 1000;
+        dock_pos = depart + (cible - depart) * doux / 1000;
+    }
+    dirty = true;
+}
+
 static void dock_calculer(void) {
     epingler();
     ndock_extra = 0;
@@ -642,8 +688,8 @@ static void dock_calculer(void) {
     if (bx + base > screen.w - 160) bx = screen.w - 160 - base;    /* petit écran : on laisse la place à l'horloge */
     if (bx < 8) bx = 8;
     int y = screen.h - (it + 16) - 8;
-    if (P.masquer && dock_cache) y = screen.h + 40;
-    bool loupe = P.loupe && !aimant && !drag_win && !resize_win && my >= y - 4 && mx >= bx - it && mx <= bx + base + it && !sur_ouverte();
+    y += (screen.h + 44 - y) * dock_pos / 1000;                  /* glisse sous l'écran */
+    bool loupe = P.loupe && !dock_pos && !aimant && !drag_win && !resize_win && my >= y - 4 && mx >= bx - it && mx <= bx + base + it && !sur_ouverte();
     int larg[DOCK_MAX], total = DOCK_GAP + 14 + (ndock_extra ? 14 : 0);
     for (int i = 0; i < n; i++) {
         int centre = bx + DOCK_GAP + i * pas + (i >= 1 ? 14 : 0) + (i >= 1 + NPIN ? 14 : 0) + it / 2;
@@ -667,7 +713,8 @@ static rect_t dock_rect(void) { dock_calculer(); return dock_r; }
 static rect_t dock_item(int i) { dock_calculer(); return dock_i[i]; }
 static rect_t clock_rect(void) {
     int h = dock_taille() + 16;
-    return (rect_t){ screen.w - 150, screen.h - h - 8, 136, h };
+    int y = screen.h - h - 8;
+    return (rect_t){ screen.w - 150, y + (screen.h + 44 - y) * dock_pos / 1000, 136, h };
 }
 
 static int weekday(int y, int m, int d) {
@@ -806,7 +853,7 @@ static void paint_dock(void) {
     }
 
     /* horloge (cachée avec le dock) */
-    if (P.masquer && dock_cache) return;
+    if (dock_pos >= 1000) return;
     rtc_time_t t; local_time(&t);
     static const char *jours[] = { "dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam." };
     static const char *mois[] = { "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc." };
@@ -982,10 +1029,120 @@ static void veille_dessiner(void) {
     draw_text_center(&screen, font_big, (rect_t){ 0, screen.h / 2 + 20, screen.w, 36 }, h, RGB(255, 255, 255));
 }
 
+/* Une animation : l'image d'une fenêtre qui grandit depuis le dock, ou qui y retourne. */
+static struct { window_t *ouvre; surface_t *image; rect_t de, vers; bool fondu_sortant; } anim;
+
+static void anim_ouvrir(window_t *w) { if (P.animations) anim.ouvre = w; }
+static void anim_oublier(window_t *w) { if (anim.ouvre == w) anim.ouvre = 0; }
+
+static bool animations_possibles(void) {
+    return P.animations && !reglages_verrouille() && !veille_active && !nvue && heap_total() - heap_used() > (32u << 20);
+}
+
+/* d'où part (ou bien où retourne) la fenêtre : son icône dans le dock */
+static rect_t icone_dock(window_t *w) {
+    dock_calculer();
+    int i = pinned_for(w);
+    if (i >= 0) i++;
+    else for (int k = 0; k < ndock_extra; k++) if (dock_extra[k] == w) i = 1 + NPIN + k;
+    if (i < 0 || dock_pos) return (rect_t){ screen.w / 2 - 40, screen.h - 30, 80, 50 };
+    return dock_i[i];
+}
+
+static surface_t *photographier(rect_t r) {
+    surface_t *s = surface_new(r.w, r.h);
+    for (int y = 0; y < r.h; y++)
+        for (int x = 0; x < r.w; x++) {
+            int u = r.x + x, v = r.y + y;
+            u = u < 0 ? 0 : u >= screen.w ? screen.w - 1 : u;
+            v = v < 0 ? 0 : v >= screen.h ? screen.h - 1 : v;
+            s->px[y * r.w + x] = screen.px[v * screen.w + u];
+        }
+    return s;
+}
+
+/* garde l'image de la fenêtre du dessus avant qu'elle disparaisse (fermeture ou réduction) */
+static void anim_depart(window_t *w, bool vers_dock) {
+    if (!animations_possibles() || w != focused || w->minimized || anim.image || anim.ouvre == w) return;
+    anim.de = (rect_t){ w->x, w->y, w->w, w->h };
+    if (vers_dock) anim.vers = icone_dock(w);
+    else anim.vers = (rect_t){ w->x + w->w / 10, w->y + w->h / 10, w->w * 8 / 10, w->h * 8 / 10 };
+    anim.image = photographier(anim.de);
+    anim.fondu_sortant = true;
+}
+
+static void coller(const surface_t *im, rect_t r, int a) {
+    if (r.w < 2 || r.h < 2) return;
+    uint32_t px = ((uint32_t)im->w << 16) / r.w, py = ((uint32_t)im->h << 16) / r.h;
+    for (int j = 0; j < r.h; j++) {
+        int y = r.y + j;
+        if (y < 0 || y >= screen.h) continue;
+        const uint32_t *src = im->px + ((j * py) >> 16) * im->w;
+        uint32_t *d = screen.px + y * screen.w;
+        for (int i = 0; i < r.w; i++) {
+            int x = r.x + i;
+            if (x < 0 || x >= screen.w) continue;
+            uint32_t c = src[(i * px) >> 16];
+            d[x] = a >= 255 ? c : blend(d[x], c, a);
+        }
+    }
+}
+
+static void composer(window_t *sauf);
+
+static void animer_fenetre(void) {
+    surface_t *fond = surface_new(screen.w, screen.h);
+    composer(anim.ouvre);
+    memcpy(fond->px, screen.px, (size_t)screen.w * screen.h * 4);
+    if (anim.ouvre) {                                        /* photo de la fenêtre qui arrive */
+        window_t *w = anim.ouvre;
+        anim.vers = (rect_t){ w->x, w->y, w->w, w->h };
+        anim.de = icone_dock(w);
+        paint_window(w);
+        reglages_filtre(&screen);
+        anim.image = photographier(anim.vers);
+        anim.fondu_sortant = false;
+    }
+    uint32_t t0 = ticks;
+    int p;
+    do {
+        p = (int)(ticks - t0) * 1000 / 24;
+        if (p > 1000) p = 1000;
+        int reste = 1000 - p, e = 1000 - reste * reste / 1000 * reste / 1000;
+        rect_t r = { anim.de.x + (anim.vers.x - anim.de.x) * e / 1000, anim.de.y + (anim.vers.y - anim.de.y) * e / 1000,
+                     anim.de.w + (anim.vers.w - anim.de.w) * e / 1000, anim.de.h + (anim.vers.h - anim.de.h) * e / 1000 };
+        memcpy(screen.px, fond->px, (size_t)screen.w * screen.h * 4);
+        coller(anim.image, r, anim.fondu_sortant ? 255 - p * 225 / 1000 : 90 + e * 165 / 1000);
+        gfx_present();
+        paint_cursor();
+        if (p < 1000) __asm__ volatile("sti; hlt");
+    } while (p < 1000);
+    surface_free(fond);
+    surface_free(anim.image);
+    anim.image = 0;
+    anim.ouvre = 0;
+}
+
 static void redraw(void) {
+    if (anim.ouvre && (!wm_alive(anim.ouvre) || anim.ouvre->minimized)) anim.ouvre = 0;
+    if ((anim.ouvre || anim.image) && animations_possibles()) animer_fenetre();
+    else if (anim.image) { surface_free(anim.image); anim.image = 0; anim.ouvre = 0; }
+    else anim.ouvre = 0;
+    composer(0);
+    if (capture_demandee) {                                  /* sans curseur */
+        capture_demandee = false;
+        image_enregistrer(&screen, "Capture.bmp");
+        dirty = true;
+    }
+    gfx_present();
+    paint_cursor();
+    dirty = capture_demandee;
+}
+
+static void composer(window_t *sauf) {
     paint_desktop();
     paint_widgets();
-    for (window_t *w = windows; w; w = w->next) if (!w->minimized) paint_window(w);
+    for (window_t *w = windows; w; w = w->next) if (!w->minimized && w != sauf) paint_window(w);
     if (aimant && drag_win) {                                /* où la fenêtre va se placer */
         rect_t z = zone_aimant(aimant);
         fill_round(&screen, z.x, z.y, z.w, z.h, WIN_RADIUS, (accent() & 0xFFFFFF) | 0x46000000u);
@@ -994,18 +1151,11 @@ static void redraw(void) {
     paint_dock();
     if (nvue) vue_dessiner();
     sur_dessiner(&screen);
+    reglages_cacher_pastille(plein_devant());
     reglages_dessiner(&screen, wall_blur);
-    if (veille_active) veille_dessiner();
-    if (capture_demandee) {                                  /* sans curseur, avant luminosité et mode nuit */
-        capture_demandee = false;
-        image_enregistrer(&screen, "Capture.bmp");
-        dirty = true;
-    }
     if (!reglages_verrouille()) paint_notif();
+    if (veille_active) veille_dessiner();
     reglages_filtre(&screen);
-    gfx_present();
-    paint_cursor();
-    dirty = capture_demandee;
 }
 
 /* ======================================================= événements */
@@ -1018,19 +1168,26 @@ static window_t *window_at(int x, int y) {
     return r;
 }
 
+static void reduire(window_t *w) {
+    anim_depart(w, true);
+    w->minimized = true;
+    focused = top_visible();
+    dirty = true;
+}
+
 static void dock_click(int i) {
     if (i == 0) { sur_menu_basculer(); return; }
     sur_fermer();
     if (i > NPIN) {
         window_t *w = dock_extra[i - 1 - NPIN];
-        if (w == focused && !w->minimized) { w->minimized = true; focused = top_visible(); }
+        if (w == focused && !w->minimized) reduire(w);
         else wm_focus(w);
         return;
     }
     window_t *found = 0;
     for (window_t *t = windows; t; t = t->next) if (pinned_for(t) == i - 1) found = t;
     if (!found) { wm_lancer(pinned[i - 1].target); return; }
-    if (found == focused && !found->minimized) { found->minimized = true; focused = top_visible(); }
+    if (found == focused && !found->minimized) reduire(found);
     else wm_focus(found);
 }
 
@@ -1041,7 +1198,7 @@ static void on_down(int x, int y, bool dbl) {
     int sur_dock = -1;
     if (in(dock_rect(), x, y)) for (int i = 0; i < 1 + NPIN + ndock_extra; i++) if (in(dock_item(i), x, y)) sur_dock = i;
     if (!(sur_dock == 0) && sur_clic(x, y)) return;
-    if (in(clock_rect(), x, y) && !(P.masquer && dock_cache)) { sur_calendrier_basculer(clock_rect()); return; }
+    if (in(clock_rect(), x, y) && !dock_pos) { sur_calendrier_basculer(clock_rect()); return; }
     if (sur_dock >= 0) { dock_click(sur_dock); return; }
     if (in(dock_rect(), x, y)) return;
     window_t *w = window_at(x, y);
@@ -1050,7 +1207,7 @@ static void on_down(int x, int y, bool dbl) {
         int b = hit_title_btn(w, x, y);
         if (b == 0) { wm_close(w); return; }
         if (b == 1) { toggle_max(w); return; }
-        if (b == 2) { w->minimized = true; focused = top_visible(); return; }
+        if (b == 2) { reduire(w); return; }
         if (y < w->y + TITLE_H) {
             if (dbl && !w->dialog) { toggle_max(w); return; }
             drag_win = w; drag_dx = x - w->x; drag_dy = y - w->y;
@@ -1168,14 +1325,12 @@ static bool on_move(int x, int y) {
     /* survol */
     window_t *ow = hover_win; int ob = hover_btn_win_id, od = hover_dock, ok = hover_desk;
     bool sur_change = sur_survol(x, y);
-    if (P.masquer) {                                     /* le dock sort quand on touche le bas, rentre quand on s'éloigne */
-        bool cache = dock_cache;
-        if (y >= screen.h - 3) cache = false;
-        else if (y < screen.h - dock_taille() - 90) cache = true;
-        if (cache != dock_cache) { dock_cache = cache; sur_change = true; }
-    } else dock_cache = false;
+    if (dock_peut_rentrer()) {                           /* le dock sort quand on touche le bas, rentre quand on s'éloigne */
+        if (y >= screen.h - 3) dock_cache = false;
+        else if (y < screen.h - dock_taille() - 90 && !sur_ouverte()) dock_cache = true;
+    }
     static bool loupe_avant;
-    bool loupe_ici = P.loupe && y >= screen.h - dock_taille() - 30 && !(P.masquer && dock_cache);
+    bool loupe_ici = P.loupe && y >= screen.h - dock_taille() - 30 && !dock_pos;
     if (loupe_ici || loupe_avant) sur_change = true;
     loupe_avant = loupe_ici;
     hover_win = window_at(x, y);
@@ -1264,7 +1419,7 @@ void wm_pump(void) {
                 else if (k == KEY_PLACER_D) placer(f, 2);
                 else if (k == KEY_PLACER_H) placer(f, 3);
                 else if (f->maximized) toggle_max(f);
-                else { f->minimized = true; focused = top_visible(); }
+                else reduire(f);
             }
         }
         else if (focused && !focused->minimized && focused->key) focused->key(focused, k);
@@ -1310,6 +1465,7 @@ void wm_pump(void) {
     }
     if (notif[0] && (int32_t)(ticks - notif_until) > 0) dirty = true;
 
+    dock_animer();
     if (dirty) redraw();
     else if (moved) move_cursor();
     uint32_t avant = ticks;

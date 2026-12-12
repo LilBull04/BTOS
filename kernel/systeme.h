@@ -18,6 +18,8 @@ typedef struct {
     bool auto_nuit;         /* mode nuit de 21 h à 7 h */
     bool silence;           /* « Ne pas déranger » : les notifications vont seulement dans le calendrier */
     bool economiseur;       /* écran de veille animé après 3 minutes sans rien faire */
+    bool plein_ecran;       /* agrandir une fenêtre lui donne tout l'écran */
+    bool animations;        /* ouverture, fermeture, réduction, dock */
     int veille;             /* verrouillage après N minutes sans rien faire (0 : jamais) */
     bool azerty;
     int accent;             /* 0..NB_ACCENTS-1 */
