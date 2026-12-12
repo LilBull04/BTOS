@@ -334,3 +334,70 @@ window_t *app_horloge(void) {
     horloge = w;
     return w;
 }
+
+/* ================================================================ piano
+ * Deux octaves ; au clavier, la rangée du milieu donne les touches blanches et celle du haut les noires. */
+static const int BLANCHES[15] = { 262, 294, 330, 349, 392, 440, 494, 523, 587, 659, 698, 784, 880, 988, 1047 };
+static const int NOIRES[14] = { 277, 311, 0, 370, 415, 466, 0, 554, 622, 0, 740, 831, 932, 0 };
+static const char CLES_B[] = "qsdfghjklm";
+static const char CLES_N[] = "ze\0tyu\0op";
+typedef struct { int enfoncee; uint32_t depuis; } piano_t;      /* 1..15 blanche, 101..114 noire */
+static window_t *piano;
+
+static void jouer(int hz) { int n[2] = { hz, 0 }; snd_stop(); son_notes(n, 320); }
+
+static rect_t blanche(rect_t c, int i) { int l = (c.w - 24) / 15; return (rect_t){ 12 + i * l, 56, l - 2, c.h - 68 }; }
+static rect_t noire(rect_t c, int i) { int l = (c.w - 24) / 15; return (rect_t){ 12 + (i + 1) * l - l * 3 / 10 - 1, 56, l * 6 / 10, (c.h - 68) * 6 / 10 }; }
+
+static void enfoncer(window_t *w, int k) {
+    piano_t *p = w->data;
+    p->enfoncee = k; p->depuis = ticks;
+    jouer(k > 100 ? NOIRES[k - 101] : BLANCHES[k - 1]);
+    wm_dirty();
+}
+
+static void piano_peindre(window_t *w, surface_t *s, rect_t c) {
+    piano_t *p = w->data;
+    fill_round(s, c.x, c.y, c.w, c.h, 10, RGB(32, 30, 40));
+    draw_text(s, font_h2, c.x + 16, c.y + 16, "Piano", RGB(245, 245, 250));
+    const char *aide = snd_present() ? (snd_volume() ? "Souris ou clavier (Q S D F... et Z E T Y U)" : "Le son est coupé") : "Aucune carte son détectée";
+    draw_text(s, font_ui, c.x + c.w - 16 - text_width(font_ui, aide), c.y + 20, aide, RGB(170, 170, 190));
+    for (int i = 0; i < 15; i++) {
+        rect_t r = blanche(c, i); r.x += c.x; r.y += c.y;
+        fill_round(s, r.x, r.y, r.w, r.h, 6, p->enfoncee == i + 1 ? accent() : RGB(250, 250, 252));
+    }
+    for (int i = 0; i < 14; i++) {
+        if (!NOIRES[i]) continue;
+        rect_t r = noire(c, i); r.x += c.x; r.y += c.y;
+        fill_round(s, r.x, r.y, r.w, r.h, 5, p->enfoncee == i + 101 ? accent() : RGB(22, 22, 30));
+    }
+}
+
+static void piano_souris(window_t *w, int ev, int x, int y) {
+    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
+    rect_t c = wm_client(w);
+    for (int i = 0; i < 14; i++) if (NOIRES[i] && dans(noire(c, i), x, y)) { enfoncer(w, 101 + i); return; }
+    for (int i = 0; i < 15; i++) if (dans(blanche(c, i), x, y)) { enfoncer(w, 1 + i); return; }
+}
+static void piano_touche(window_t *w, int k) {
+    if (k >= 'A' && k <= 'Z') k += 32;
+    for (int i = 0; CLES_B[i]; i++) if (CLES_B[i] == k) { enfoncer(w, 1 + i); return; }
+    for (int i = 0; i < (int)sizeof CLES_N - 1; i++) if (CLES_N[i] == k && NOIRES[i]) { enfoncer(w, 101 + i); return; }
+}
+static void piano_battement(void) {
+    if (!piano || !wm_alive(piano)) return;
+    piano_t *p = piano->data;
+    if (p->enfoncee && ticks - p->depuis > 25) { p->enfoncee = 0; wm_dirty(); }
+}
+static void piano_fermer(window_t *w) { snd_stop(); kfree(w->data); w->data = 0; piano = 0; }
+
+window_t *app_piano(void) {
+    static bool inactif;
+    if (piano && wm_alive(piano)) { wm_focus(piano); return piano; }
+    if (!inactif) { inactif = true; wm_add_idle(piano_battement); }
+    window_t *w = wm_open("Piano", ICON_PIANO, 640, 280);
+    w->data = kcalloc(sizeof(piano_t));
+    w->paint = piano_peindre; w->mouse = piano_souris; w->key = piano_touche; w->on_close = piano_fermer;
+    piano = w;
+    return w;
+}

@@ -186,6 +186,7 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
                            screen.w == screen_modes[i][0] && screen.h == screen_modes[i][1], A_MODE, i);
         }
         y += 48 + ((n + col - 1) / col) * 38;
+        y += ligne_bascule(g, s, x, y, l, "Écran de veille", "Des bulles après 3 minutes sans rien faire", &P.economiseur);
         carte(s, (rect_t){ x, y, l, 76 });
         texte(s, x + 14, y + 10, "Verrouiller l'écran après", T->texte);
         static const struct { int m; const char *nom; } V[4] = { { 0, "Jamais" }, { 2, "2 min" }, { 5, "5 min" }, { 15, "15 min" } };

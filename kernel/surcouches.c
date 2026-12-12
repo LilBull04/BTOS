@@ -29,6 +29,7 @@ static const appli_t APPS[] = {
     { "Images", ICON_IMAGE, "app:images" },         { "Capture", ICON_SCREEN, "app:capture" },
     { "Jeux", ICON_JEUX, "app:jeux" },              { "Dessin", ICON_DESSIN, "app:dessin" },
     { "Horloge", ICON_HORLOGE, "app:horloge" },     { "Agenda", ICON_AGENDA, "app:agenda" },
+    { "Piano", ICON_PIANO, "app:piano" },
     { "Corbeille", ICON_CORBEILLE, "/Corbeille" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
@@ -38,12 +39,12 @@ void sur_fermer(void) { ouvert = O_RIEN; choix = -1; }
 bool sur_ouverte(void) { return ouvert != O_RIEN; }
 
 /* ================================================================ menu principal */
-#define COL 5
+#define COL 6
 static rect_t menu_rect(void) {
     int h = 76 + ((NAPPS + COL - 1) / COL) * 84 + 62, bas = wm_bas_libre();
     if (bas < 84) bas = 84;
     int y = screen.h - bas - h - 4; if (y < 4) y = 4;
-    return (rect_t){ (screen.w - 552) / 2, y, 552, h };
+    return (rect_t){ (screen.w - 656) / 2, y, 656, h };
 }
 static rect_t menu_appli(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 16 + (i % COL) * 104, m.y + 74 + (i / COL) * 84, 100, 80 }; }
 static rect_t menu_champ(void) { rect_t m = menu_rect(); return (rect_t){ m.x + 20, m.y + 18, m.w - 40, 40 }; }

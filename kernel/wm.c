@@ -309,6 +309,13 @@ static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
                            l == 1 && k == 2 ? RGB(230, 70, 70) : RGB(150, 156, 180));
         break;
     }
+    case ICON_PIANO: {
+        icon_base(s, x, y, sz, RGB(110, 70, 190), RGB(50, 30, 100));
+        fill_round(s, x + u * 14 / 100, y + u * 28 / 100, u * 72 / 100, u * 46 / 100, u / 20 + 1, RGB(250, 250, 252));
+        for (int k = 1; k < 4; k++) fill_rect(s, x + u * (14 + k * 18) / 100, y + u * 28 / 100, 1, u * 46 / 100, RGB(120, 120, 140));
+        for (int k = 0; k < 3; k++) fill_rect(s, x + u * (27 + k * 18) / 100, y + u * 28 / 100, u * 10 / 100 + 1, u * 27 / 100, RGB(24, 22, 34));
+        break;
+    }
     case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
         icon_base(s, x, y, sz, RGB(44, 54, 104), RGB(14, 18, 44));
         logo_dessiner(s, x, y, sz);
@@ -496,7 +503,7 @@ static void paint_window(window_t *w) {
     /* les applications qui suivent elles-mêmes le thème ne sont pas retouchées */
     screen.nuit = P.sombre && w->icon != ICON_BROWSER && w->icon != ICON_YOUTUBE && w->icon != ICON_REMOTE
                   && w->icon != ICON_REGLAGES && w->icon != ICON_CALC && w->icon != ICON_MONITEUR
-                  && w->icon != ICON_FILES && w->icon != ICON_JEUX && w->icon != ICON_DESSIN && w->icon != ICON_HORLOGE && w->icon != ICON_IMAGE && w->icon != ICON_AGENDA;
+                  && w->icon != ICON_FILES && w->icon != ICON_JEUX && w->icon != ICON_DESSIN && w->icon != ICON_HORLOGE && w->icon != ICON_IMAGE && w->icon != ICON_AGENDA && w->icon != ICON_PIANO;
     if (w->paint) w->paint(w, &screen, c);
     screen.nuit = 0;
     reset_clip(&screen);
@@ -593,6 +600,7 @@ void wm_lancer(const char *t) {
     }
     else if (!strcmp(t, "app:horloge")) app_horloge();
     else if (!strcmp(t, "app:agenda")) app_agenda();
+    else if (!strcmp(t, "app:piano")) app_piano();
     else if (!strcmp(t, "app:images")) { vfs_mkdir("/Images"); app_files("/Images"); }
     else if (!strcmp(t, "app:capture")) wm_capturer();
     else {
@@ -940,6 +948,40 @@ static void vue_clic(int x, int y) {
     if (choisie) wm_focus(choisie);
 }
 
+static bool veille_active;
+#define NBULLES 26
+static struct { int x, y, r, v; uint32_t c; } bulles[NBULLES];
+static unsigned alea = 12345;
+static int au_hasard(int n) { alea = alea * 1103515245u + 12345u; return (alea >> 16) % n; }
+static void bulle_neuve(int i, bool en_bas) {
+    static const uint32_t tons[4] = { RGB(90, 130, 255), RGB(170, 100, 240), RGB(60, 210, 200), RGB(240, 110, 170) };
+    bulles[i].r = 10 + au_hasard(46);
+    bulles[i].x = au_hasard(screen.w);
+    bulles[i].y = en_bas ? screen.h + bulles[i].r : au_hasard(screen.h);
+    bulles[i].v = 1 + au_hasard(4);
+    bulles[i].c = tons[au_hasard(4)];
+}
+static void veille_commencer(void) {
+    alea ^= ticks;
+    for (int i = 0; i < NBULLES; i++) bulle_neuve(i, false);
+    veille_active = true;
+    sur_fermer();
+    dirty = true;
+}
+static void veille_dessiner(void) {
+    gradient_v(&screen, 0, 0, screen.w, screen.h, RGB(8, 10, 26), RGB(22, 12, 44));
+    for (int i = 0; i < NBULLES; i++) {
+        int r = bulles[i].r;
+        fill_circle(&screen, bulles[i].x, bulles[i].y, r, (bulles[i].c & 0xFFFFFF) | 0x50000000u);
+        fill_circle(&screen, bulles[i].x - r / 3, bulles[i].y - r / 3, r / 5 + 1, RGBA(255, 255, 255, 90));
+    }
+    rtc_time_t t; local_time(&t);
+    char h[8];
+    snprintf(h, sizeof h, "%02d:%02d", t.hour, t.min);
+    logo_dessiner(&screen, screen.w / 2 - 70, screen.h / 2 - 140, 140);
+    draw_text_center(&screen, font_big, (rect_t){ 0, screen.h / 2 + 20, screen.w, 36 }, h, RGB(255, 255, 255));
+}
+
 static void redraw(void) {
     paint_desktop();
     paint_widgets();
@@ -953,6 +995,7 @@ static void redraw(void) {
     if (nvue) vue_dessiner();
     sur_dessiner(&screen);
     reglages_dessiner(&screen, wall_blur);
+    if (veille_active) veille_dessiner();
     if (capture_demandee) {                                  /* sans curseur, avant luminosité et mode nuit */
         capture_demandee = false;
         image_enregistrer(&screen, "Capture.bmp");
@@ -1166,6 +1209,7 @@ void wm_pump(void) {
     if (!idle_depth) { idle_depth++; for (int i = 0; i < nidle; i++) idle_fns[i](); idle_depth--; }
     while (mouse_get(&e)) {
         derniere_action = ticks;
+        if (veille_active) { veille_active = false; mbtn = e.buttons; dirty = true; continue; }
         mx += e.dx; my += e.dy;
         if (mx < 0) mx = 0;
         if (my < 0) my = 0;
@@ -1192,6 +1236,7 @@ void wm_pump(void) {
     int k;
     while ((k = kbd_get()) >= 0) {
         derniere_action = ticks;
+        if (veille_active) { if (k != KEY_ALT_FIN) { veille_active = false; dirty = true; } continue; }
         if (reglages_touche(k)) { dirty = true; continue; }
         if (nvue && (k == 27 || k == KEY_VUE)) vue_fermer();
         else if (k == KEY_VUE) wm_vue_ensemble();
@@ -1231,6 +1276,19 @@ void wm_pump(void) {
         sur_fermer();
         reglages_verrouiller();
         dirty = true;
+    }
+
+    if (P.economiseur && !veille_active && ticks - derniere_action > 18000) veille_commencer();
+    if (veille_active) {
+        static uint32_t pas;
+        if (ticks - pas >= 8) {
+            pas = ticks;
+            for (int i = 0; i < NBULLES; i++) {
+                bulles[i].y -= bulles[i].v;
+                if (bulles[i].y < -bulles[i].r) bulle_neuve(i, true);
+            }
+            dirty = true;
+        }
     }
 
     static uint32_t last_rtc;

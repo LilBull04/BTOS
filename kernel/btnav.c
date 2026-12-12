@@ -734,7 +734,7 @@ static void peindre(window_t *w, surface_t *s, rect_t cl) {
 
     char t[64];
     snprintf(t, sizeof t, "%s - BTNav", page_titre(b)[0] ? page_titre(b) : "Nouvel onglet");
-    if (strcmp(t, w->title)) strncpy(w->title, t, sizeof w->title);
+    if (strcmp(t, w->title)) { strncpy(w->title, t, sizeof w->title); wm_dirty(); }   /* la barre de titre est déjà peinte */
 }
 
 /* ================================================================ actions */
