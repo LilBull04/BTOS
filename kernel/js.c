@@ -2,6 +2,7 @@
  * 1. valeurs et mémoire   2. analyse lexicale   3. analyse syntaxique (arbre)
  * 4. interpréteur         5. bibliothèque standard (Math, String, Array, JSON, console, document…) */
 #include "js.h"
+#include "regex.h"
 
 #ifdef JS_TEST
 #include <string.h>
@@ -44,6 +45,9 @@ struct js {
     void *jmp[5]; bool jmp_ok;              /* sortie d'urgence (mémoire, erreur interne) */
     void **catch_jmp; val thrown;
     env *global;
+    jobj *window;                           /* ses propriétés sont les variables globales */
+    jobj *re_proto;                         /* prototype des expressions régulières */
+    jstr *noms[2048];                       /* noms déjà rencontrés : un seul exemplaire de chacun */
     jobj *obj_proto, *arr_proto, *fun_proto, *str_proto, *num_proto;
     int steps, depth, max_steps;
     char err[200];
@@ -74,6 +78,14 @@ static jstr *mkstr(js_t *j, const char *s, int len) {
     return r;
 }
 static jstr *cstr(js_t *j, const char *s) { return mkstr(j, s, strlen(s)); }
+/* les scripts compressés répètent sans cesse « a », « b », « this » : les textes ne changeant jamais, on les partage */
+static jstr *nom_partage(js_t *j, const char *s, int len) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    jstr **c = &j->noms[h & 2047];
+    if (!*c || (*c)->len != len || memcmp((*c)->d, s, len)) *c = mkstr(j, s, len);
+    return *c;
+}
 static bool streq(jstr *a, const char *b) { return (int)strlen(b) == a->len && !memcmp(a->d, b, a->len); }
 static bool jeq(jstr *a, jstr *b) { return a == b || (a->len == b->len && !memcmp(a->d, b->d, a->len)); }
 
@@ -204,6 +216,7 @@ typedef struct {
     int kind; int start, end; double num; jstr *str; bool nl;   /* jeton courant */
     char pun[5];
     int line;
+    bool muet;                              /* lecture en avance : on ne garde aucun texte */
 } lex_t;
 
 static bool is_id0(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 0x80; }
@@ -220,6 +233,9 @@ static void put_utf8(char *b, int *n, int cp) {
 
 static int hexv(int c) { c |= 32; return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
 
+/* un octet du script, ou 0 au-delà de sa fin : un script coupé ne fait jamais lire à côté */
+static char oct_a(lex_t *L, int p) { return p < L->len ? L->src[p] : 0; }
+
 /* lit une chaîne entre quotes (ou un morceau de gabarit) en décodant les échappements */
 static jstr *read_str(js_t *j, lex_t *L, char q, bool tpl, bool *dollar) {
     int cap = 64, n = 0; char *b = kmalloc(cap);
@@ -233,19 +249,21 @@ static jstr *read_str(js_t *j, lex_t *L, char q, bool tpl, bool *dollar) {
         L->pos++;
         if (c == '\n') L->line++;
         if (c != '\\') { b[n++] = c; continue; }
+        if (L->pos >= L->len) { kfree(b); syntax(j, L, "chaîne non terminée"); }
         c = L->src[L->pos++];
         switch (c) {
         case 'n': b[n++] = '\n'; break; case 't': b[n++] = '\t'; break; case 'r': b[n++] = '\r'; break;
         case 'b': b[n++] = '\b'; break; case 'f': b[n++] = '\f'; break; case 'v': b[n++] = '\v'; break;
         case '0': b[n++] = 0; break;
         case '\n': L->line++; break;
-        case 'x': { int v = hexv(L->src[L->pos]) * 16 + hexv(L->src[L->pos + 1]); L->pos += 2; put_utf8(b, &n, v); break; }
+        case 'x': { int v = hexv(oct_a(L, L->pos)) * 16 + hexv(oct_a(L, L->pos + 1)); L->pos += 2; put_utf8(b, &n, v < 0 ? '?' : v); break; }
         case 'u': {
             int v = 0;
-            if (L->src[L->pos] == '{') { L->pos++; while (L->pos < L->len && L->src[L->pos] != '}') v = v * 16 + hexv(L->src[L->pos++]); L->pos++; }
-            else { for (int i = 0; i < 4; i++) v = v * 16 + hexv(L->src[L->pos++]); }
-            if (v >= 0xD800 && v < 0xDC00 && L->src[L->pos] == '\\' && L->src[L->pos + 1] == 'u') {
-                int lo = 0; for (int i = 0; i < 4; i++) lo = lo * 16 + hexv(L->src[L->pos + 2 + i]);
+            if (oct_a(L, L->pos) == '{') { L->pos++; while (L->pos < L->len && L->src[L->pos] != '}') { v = v * 16 + hexv(L->src[L->pos++]); if (v < 0 || v > 0x10FFFF) v = '?'; } L->pos++; }
+            else { for (int i = 0; i < 4; i++) v = v * 16 + hexv(oct_a(L, L->pos++)); }
+            if (v < 0) v = '?';
+            if (v >= 0xD800 && v < 0xDC00 && oct_a(L, L->pos) == '\\' && oct_a(L, L->pos + 1) == 'u') {
+                int lo = 0; for (int i = 0; i < 4; i++) lo = lo * 16 + hexv(oct_a(L, L->pos + 2 + i));
                 if (lo >= 0xDC00 && lo < 0xE000) { v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00); L->pos += 6; }
             }
             put_utf8(b, &n, v);
@@ -303,20 +321,34 @@ static void next(js_t *j, lex_t *L) {
         if (L->pos < L->len && L->src[L->pos] == 'n') L->pos++;      /* BigInt : traité comme un nombre */
         L->kind = K_NUM; L->end = L->pos; return;
     }
-    if (c == '"' || c == '\'') { L->pos++; L->str = read_str(j, L, c, false, 0); L->kind = K_STR; L->end = L->pos; return; }
+    if (c == '"' || c == '\'') {
+        L->pos++;
+        if (L->muet) {
+            while (L->pos < L->len && L->src[L->pos] != (char)c && L->src[L->pos] != '\n') L->pos += L->src[L->pos] == '\\' ? 2 : 1;
+            if (L->pos < L->len) L->pos++; else L->pos = L->len;
+        } else L->str = read_str(j, L, c, false, 0);
+        L->kind = K_STR; L->end = L->pos; return;
+    }
     if (c == '`') { L->pos++; L->kind = K_TPL; L->end = L->pos; return; }   /* le gabarit est lu par l'analyseur */
-    if (is_id0(c) || c == '\\') {
+    if (is_id0(c) || (c == '\\' && L->pos + 1 < L->len && L->src[L->pos + 1] == 'u')) {
         int p = L->pos;
-        while (p < L->len && is_id((uint8_t)L->src[p])) p++;
+        while (p < L->len) {
+            if (L->src[p] == '\\' && p + 1 < L->len && L->src[p + 1] == 'u') {          /* \uXXXX dans un nom */
+                p += 2;
+                if (p < L->len && L->src[p] == '{') { while (p < L->len && L->src[p] != '}') p++; if (p < L->len) p++; }
+                else for (int i = 0; i < 4 && p < L->len && hexv(L->src[p]) >= 0; i++) p++;
+            } else if (is_id((uint8_t)L->src[p])) p++;
+            else break;
+        }
         L->pos = p; L->kind = K_ID; L->end = p;
-        L->str = mkstr(j, L->src + L->start, p - L->start);
+        L->str = L->muet ? 0 : nom_partage(j, L->src + L->start, p - L->start);
         return;
     }
     if (c == '#' && L->pos + 1 < L->len && is_id0((uint8_t)L->src[L->pos + 1])) {   /* champ privé #x : nom ordinaire */
         int p = L->pos + 1;
         while (p < L->len && is_id((uint8_t)L->src[p])) p++;
         L->pos = p; L->kind = K_ID; L->end = p;
-        L->str = mkstr(j, L->src + L->start, p - L->start);
+        L->str = L->muet ? 0 : nom_partage(j, L->src + L->start, p - L->start);
         return;
     }
     for (int i = 0; puncts[i]; i++) {
@@ -348,6 +380,7 @@ struct node {
 };
 /* drapeaux */
 #define F_ARROW 1
+#define F_VAR 1                                 /* sur S_VAR : « var », visible dans toute la fonction */
 #define F_EXPRBODY 2
 #define F_OPTIONAL 4
 #define F_COMPUTED 8
@@ -415,11 +448,40 @@ static node *template_lit(parser_t *P) {
     return t;
 }
 
+/* la barre oblique fermante d'une expression régulière commençant ici, ou -1 */
+static int fin_regex(lex_t *L) {
+    bool cls = false;
+    for (int p = L->start + 1; p < L->len; p++) {
+        char c = L->src[p];
+        if (c == '\\') p++;
+        else if (c == '[') cls = true;
+        else if (c == ']') cls = false;
+        else if (c == '/' && !cls) return p;
+        else if (c == '\n') break;
+    }
+    return -1;
+}
+
 /* regarde si « ( ... ) => » commence ici (fonction fléchée) */
 static bool arrow_ahead(parser_t *P) {
     lex_t save = P->L; int depth = 0;
+    P->L.muet = true;
+    /* presque toutes les parenthèses ne sont pas des paramètres : les deux premiers mots le disent */
+    adv(P);
+    bool possible = P->L.kind == K_ID || is_p(&P->L, ")") || is_p(&P->L, "{") || is_p(&P->L, "[") || is_p(&P->L, "...");
+    if (possible && P->L.kind == K_ID) { adv(P); possible = is_p(&P->L, ",") || is_p(&P->L, ")") || is_p(&P->L, "="); }
+    P->L = save;
+    if (!possible) return false;
+    P->L.muet = true;
+    bool valeur = false;                      /* le mot précédent termine une valeur : « / » est alors une division */
     for (;;) {
         if (P->L.kind == K_EOF) break;
+        if (!valeur && (is_p(&P->L, "/") || is_p(&P->L, "/="))) {
+            int f = fin_regex(&P->L);
+            if (f > 0) { P->L.pos = f + 1; adv(P); valeur = true; continue; }
+        }
+        valeur = P->L.kind == K_NUM || P->L.kind == K_STR || is_p(&P->L, ")") || is_p(&P->L, "]") || is_p(&P->L, "}") ||
+                 (P->L.kind == K_ID && !is_k(&P->L, "return") && !is_k(&P->L, "typeof") && !is_k(&P->L, "case"));
         if (is_p(&P->L, "(") || is_p(&P->L, "[") || is_p(&P->L, "{")) depth++;
         if (is_p(&P->L, ")") || is_p(&P->L, "]") || is_p(&P->L, "}")) { depth--; if (!depth) { adv(P); break; } }
         if (P->L.kind == K_TPL) { P->L = save; return false; }
@@ -522,9 +584,18 @@ static node *primary(parser_t *P) {
             p++;
         }
         n = mk(P, N_REGEX);
-        n->str = mkstr(P->j, L->src + L->start + 1, p - L->start - 1);
-        p++;
-        while (p < L->len && is_id((uint8_t)L->src[p])) p++;
+        {
+            int fin = p;
+            p++;
+            while (p < L->len && is_id((uint8_t)L->src[p])) p++;
+            int no = p - fin - 1, nm = fin - L->start - 1;
+            if (no > 8) no = 8;
+            char *t = alloc(P->j, no + 1 + nm + 1);
+            memcpy(t, L->src + fin + 1, no);
+            t[no] = '/';
+            memcpy(t + no + 1, L->src + L->start + 1, nm);
+            n->str = mkstr(P->j, t, no + 1 + nm);
+        }
         L->pos = p; adv(P);
         return n;
     }
@@ -804,7 +875,7 @@ static node *statement(parser_t *P) {
         if (is_k(L, "var") || is_k(L, "let") || is_k(L, "const")) {
             bool k = is_k(L, "const");
             lex_t save = *L; adv(P);
-            if (L->kind == K_ID || is_p(L, "{") || is_p(L, "[")) { n = var_decl(P, k); semi(P); return n; }
+            if (L->kind == K_ID || is_p(L, "{") || is_p(L, "[")) { bool v = is_k(&save, "var"); n = var_decl(P, k); if (v) n->flags |= F_VAR; semi(P); return n; }
             *L = save;
         }
         if (is_k(L, "function") || (is_k(L, "async") && !L->nl)) {
@@ -836,7 +907,7 @@ static node *statement(parser_t *P) {
             node *init = 0;
             if (!is_p(L, ";")) {
                 no_in_flag = true;
-                if (is_k(L, "var") || is_k(L, "let") || is_k(L, "const")) { bool k = is_k(L, "const"); adv(P); init = var_decl(P, k); }
+                if (is_k(L, "var") || is_k(L, "let") || is_k(L, "const")) { bool k = is_k(L, "const"), v = is_k(L, "var"); adv(P); init = var_decl(P, k); if (v) init->flags |= F_VAR; }
                 else init = expr(P);
                 no_in_flag = false;
                 if (is_k(L, "of") || is_k(L, "in")) {
@@ -904,6 +975,8 @@ static jstr *to_str(js_t *j, val v);
 static val get(js_t *j, val o, jstr *k);
 static void throw_val(js_t *j, val v);
 static var_t *lookup(env *e, jstr *k);
+static void declare(js_t *j, env *e, jstr *k, val v, bool konst);
+static val new_regex(js_t *j, jstr *source, jstr *options);
 static void bind_pattern(js_t *j, node *pt, env *e, val v, bool decl, bool konst);
 static void assign_to(js_t *j, node *t, env *e, val v);
 
@@ -1010,6 +1083,10 @@ static bool el_put(js_t *j, val o, jstr *k, val v);
 
 static val get(js_t *j, val o, jstr *k) {
     jobj *p;
+    if (o.t == T_OBJ && o.o == j->window && j->window) {
+        var_t *g = lookup(j->global, k);
+        if (g) return g->v;
+    }
     if (o.t == T_STR) {
         int idx;
         if (streq(k, "length")) return num(ulen(o.s));
@@ -1048,6 +1125,12 @@ static void put(js_t *j, val o, jstr *k, val v) {
     }
     jobj *a = o.o;
     int idx;
+    if (a == j->window && j->window) {
+        var_t *g = lookup(j->global, k);
+        if (g) { if (!g->konst) g->v = v; }
+        else declare(j, j->global, k, v, false);
+        return;
+    }
     if (a->np && a->props[0].k->d[0] == 1 && el_put(j, o, k, v)) return;
     if (a->kind == O_ARR) {
         if (streq(k, "length")) { int n = (int)to_num(j, v); if (n < 0) n = 0; while (a->len < n) arr_push(j, a, UNDEF); a->len = n; return; }
@@ -1352,7 +1435,11 @@ static val eval(js_t *j, node *n, env *e) {
     switch (n->type) {
     case N_NUM: return num(n->num);
     case N_STR: return strv(n->str);
-    case N_REGEX: { jobj *o = mkobj(j, j->obj_proto); setc(j, o, "source", strv(n->str)); return objv(o); }
+    case N_REGEX: {
+        int s = 0;
+        while (s < n->str->len && n->str->d[s] != '/') s++;
+        return new_regex(j, mkstr(j, n->str->d + s + 1, n->str->len - s - 1), mkstr(j, n->str->d, s));
+    }
     case N_TPL: {
         jstr *s = cstr(j, "");
         for (int i = 0; i < n->n; i++) s = concat(j, s, to_str(j, eval(j, n->list[i], e)));
@@ -1367,7 +1454,10 @@ static val eval(js_t *j, node *n, env *e) {
         }
         return v->v;
     }
-    case N_THIS: return this_of(e);
+    case N_THIS: {
+        val v = this_of(e);
+        return v.t == T_UNDEF && j->window ? objv(j->window) : v;
+    }
     case N_ARR: {
         jobj *a = mkarr(j);
         for (int i = 0; i < n->n; i++) {
@@ -1558,8 +1648,32 @@ static val make_class(js_t *j, node *c, env *e) {
 }
 
 /* ---------------- instructions ---------------- */
+static void hisser_nom(js_t *j, jstr *k, env *e) {
+    for (int i = 0; i < e->n; i++) if (jeq(e->v[i].k, k)) return;           /* paramètre ou déjà là : on garde sa valeur */
+    declare(j, e, k, UNDEF, false);
+}
+static void hisser_motif(js_t *j, node *pt, env *e) {
+    if (!pt) return;
+    if (pt->type == N_ID) { if (pt->b) hisser_motif(j, pt->b, e); else if (pt->str) hisser_nom(j, pt->str, e); return; }
+    if (pt->type == N_SPREAD) { hisser_motif(j, pt->a, e); return; }
+    if (pt->type == N_ARR) for (int i = 0; i < pt->n; i++) hisser_motif(j, pt->list[i], e);
+    if (pt->type == N_OBJ) for (int i = 0; i < pt->n; i++) hisser_motif(j, pt->list[i]->type == N_SPREAD ? pt->list[i]->a : pt->list[i]->b, e);
+}
+/* parcourt les instructions (jamais les fonctions imbriquées) à la recherche des « var » */
+static void hisser_var(js_t *j, node *n, env *e) {
+    if (!n || n->type < S_VAR) return;
+    if (n->type == S_VAR) {
+        if (n->flags & F_VAR) for (int i = 0; i < n->n; i++) { node *d = n->list[i]; if (d->b) hisser_motif(j, d->b, e); else hisser_nom(j, d->str, e); }
+        return;
+    }
+    if (n->type != S_BLOCK && n->type != S_IF && n->type != S_WHILE && n->type != S_DO && n->type != S_FOR &&
+        n->type != S_FORIN && n->type != S_FOROF && n->type != S_TRY && n->type != S_SWITCH) return;
+    hisser_var(j, n->a, e); hisser_var(j, n->b, e); hisser_var(j, n->c, e); hisser_var(j, n->d, e);
+    for (int i = 0; i < n->n; i++) hisser_var(j, n->list[i], e);
+}
 static void hoist(js_t *j, node *b, env *e) {
     if (!b || b->type != S_BLOCK) return;
+    if (e->func || !e->up) hisser_var(j, b, e);
     for (int i = 0; i < b->n; i++)
         if (b->list[i]->type == S_FUNC) declare(j, e, b->list[i]->str, make_func(j, b->list[i]->a, e), false);
 }
@@ -1573,7 +1687,13 @@ static int exec_block(js_t *j, node *b, env *e, val *ret) {
 }
 
 static void bind_loop_var(js_t *j, node *decl, env *e, val v) {
-    if (decl->type == S_VAR) { node *d = decl->list[0]; if (d->b) bind_pattern(j, d->b, e, v, true, false); else declare(j, e, d->str, v, false); }
+    if (decl->type == S_VAR) {
+        node *d = decl->list[0];
+        bool neuf = !(decl->flags & F_VAR);
+        if (d->b) bind_pattern(j, d->b, e, v, neuf, false);
+        else if (neuf) declare(j, e, d->str, v, false);
+        else { var_t *x = lookup(e, d->str); if (x) x->v = v; else declare(j, func_env(e), d->str, v, false); }
+    }
     else bind_pattern(j, decl, e, v, false, false);
 }
 
@@ -1585,16 +1705,20 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
         for (int i = 0; i < n->n; i++) {
             node *d = n->list[i];
             val v = d->a ? eval(j, d->a, e) : UNDEF;
-            if (d->b) { bind_pattern(j, d->b, e, v, true, n->flags & F_CONST); continue; }
+            if (d->b) { bind_pattern(j, d->b, e, v, !(n->flags & F_VAR), n->flags & F_CONST); continue; }
             if (d->a && d->a->type == N_FUNC && !d->a->str && v.t == T_OBJ) setc(j, v.o, "name", strv(d->str));
-            declare(j, e, d->str, v, n->flags & F_CONST);
+            if (!(n->flags & F_VAR)) declare(j, e, d->str, v, n->flags & F_CONST);
+            else if (d->a) {                                  /* « var x » seul ne change rien */
+                var_t *x = lookup(e, d->str);
+                if (x) x->v = v; else declare(j, func_env(e), d->str, v, false);
+            }
         }
         return C_NORMAL;
     case S_FUNC: return C_NORMAL;                            /* déjà « hissée » */
     case S_CLASS: declare(j, e, n->str, make_class(j, n->a, e), false); return C_NORMAL;
     case S_BLOCK: {
         bool needs = false;                                  /* une portée seulement si le bloc déclare quelque chose */
-        for (int i = 0; i < n->n && !needs; i++) { int t = n->list[i]->type; needs = t == S_VAR || t == S_FUNC || t == S_CLASS; }
+        for (int i = 0; i < n->n && !needs; i++) { int t = n->list[i]->type; needs = (t == S_VAR && !(n->list[i]->flags & F_VAR)) || t == S_FUNC || t == S_CLASS; }
         if (!needs) return exec_block(j, n, e, ret);
         env *be = mkenv(j, e, false); hoist(j, n, be); return exec_block(j, n, be, ret);
     }
@@ -2244,6 +2368,161 @@ static val a_keys(js_t *j, val self, val *a, int n, jobj *fn) {
     return objv(o);
 }
 
+/* ---- expressions régulières ---- */
+static int byte_to_idx(jstr *s, int b);
+static bool est_regex(js_t *j, val v) { return v.t == T_OBJ && v.o->proto == j->re_proto; }
+static val new_regex(js_t *j, jstr *source, jstr *options) {
+    jobj *o = mkobj(j, j->re_proto);
+    bool g = false, i = false, m = false, y = false;
+    for (int k = 0; k < options->len; k++) {
+        char c = options->d[k];
+        if (c == 'g') g = true; else if (c == 'i') i = true; else if (c == 'm') m = true; else if (c == 'y') y = true;
+    }
+    setc(j, o, "source", strv(source));
+    setc(j, o, "flags", strv(options));
+    setc(j, o, "global", boolv(g));
+    setc(j, o, "ignoreCase", boolv(i));
+    setc(j, o, "multiline", boolv(m));
+    setc(j, o, "sticky", boolv(y));
+    setc(j, o, "lastIndex", num(0));
+    return objv(o);
+}
+static const regex_t *motif_de(js_t *j, val re) {
+    jstr *src = to_str(j, get(j, re, cstr(j, "source"))), *opt = to_str(j, get(j, re, cstr(j, "flags")));
+    int o = 0;
+    for (int k = 0; k < opt->len; k++) o |= opt->d[k] == 'i' ? RE_I : opt->d[k] == 'm' ? RE_M : opt->d[k] == 's' ? RE_S : 0;
+    const regex_t *r = re_compiler(src->d, src->len, o);
+    if (!r) throw_err(j, "SyntaxError", "expression régulière non comprise");
+    return r;
+}
+static bool drapeau(js_t *j, val re, const char *nom) { return truthy(get(j, re, cstr(j, nom))); }
+static int octet_de(jstr *s, int idx) { return idx <= 0 ? 0 : uoff(s, idx); }
+
+/* une recherche : le tableau des captures, avec index et input, ou null */
+static val re_resultat(js_t *j, jstr *s, const int *caps, int groupes) {
+    jobj *a = mkarr(j);
+    for (int g = 0; g < groupes; g++)
+        arr_push(j, a, caps[2 * g] >= 0 && caps[2 * g + 1] >= caps[2 * g] ? strv(mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g])) : UNDEF);
+    setc(j, a, "index", num(byte_to_idx(s, caps[0])));
+    setc(j, a, "input", strv(s));
+    return objv(a);
+}
+static val re_exec_js(js_t *j, val re, jstr *s) {
+    const regex_t *r = motif_de(j, re);
+    bool suivi = drapeau(j, re, "global") || drapeau(j, re, "sticky");
+    int depuis = 0, caps[RE_GROUPES * 2];
+    if (suivi) {
+        int i = (int)to_num(j, get(j, re, cstr(j, "lastIndex")));
+        if (i > ulen(s)) { put(j, re, cstr(j, "lastIndex"), num(0)); return NUL; }
+        depuis = octet_de(s, i);
+    }
+    if (!re_chercher(r, s->d, s->len, depuis, drapeau(j, re, "sticky"), caps)) {
+        if (suivi) put(j, re, cstr(j, "lastIndex"), num(0));
+        return NUL;
+    }
+    if (suivi) put(j, re, cstr(j, "lastIndex"), num(byte_to_idx(s, caps[1])));
+    return re_resultat(j, s, caps, re_groupes(r));
+}
+static val r_method(js_t *j, val self, val *a, int n, jobj *fn) {
+    int op = (int)fn->data[0].n;
+    if (!est_regex(j, self)) return UNDEF;
+    jstr *s = to_str(j, n ? a[0] : UNDEF);
+    if (op == 0) return boolv(re_exec_js(j, self, s).t == T_OBJ);       /* test */
+    if (op == 1) return re_exec_js(j, self, s);                          /* exec */
+    jstr *r = concat(j, cstr(j, "/"), to_str(j, get(j, self, cstr(j, "source"))));      /* toString */
+    return strv(concat(j, concat(j, r, cstr(j, "/")), to_str(j, get(j, self, cstr(j, "flags")))));
+}
+static val g_RegExp(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    jstr *src, *opt = n > 1 && a[1].t != T_UNDEF ? to_str(j, a[1]) : cstr(j, "");
+    if (n && est_regex(j, a[0])) {
+        src = to_str(j, get(j, a[0], cstr(j, "source")));
+        if (n < 2) opt = to_str(j, get(j, a[0], cstr(j, "flags")));
+    } else src = n && a[0].t != T_UNDEF ? to_str(j, a[0]) : cstr(j, "(?:)");
+    val re = new_regex(j, src, opt);
+    motif_de(j, re);                                                     /* un motif faux se signale tout de suite */
+    return re;
+}
+
+/* remplace « $1 », « $& »... dans le texte de remplacement */
+static jstr *re_modele(js_t *j, jstr *m, jstr *s, const int *caps, int groupes) {
+    jstr *r = cstr(j, "");
+    int debut = 0;
+    for (int i = 0; i + 1 < m->len; i++) {
+        if (m->d[i] != '$') continue;
+        char c = m->d[i + 1];
+        jstr *x = 0;
+        if (c == '$') x = cstr(j, "$");
+        else if (c == '&') x = mkstr(j, s->d + caps[0], caps[1] - caps[0]);
+        else if (c >= '1' && c <= '9' && c - '0' < groupes) {
+            int g = c - '0';
+            x = caps[2 * g] >= 0 ? mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g]) : cstr(j, "");
+        }
+        if (!x) continue;
+        r = concat(j, concat(j, r, mkstr(j, m->d + debut, i - debut)), x);
+        i++;
+        debut = i + 1;
+    }
+    return concat(j, r, mkstr(j, m->d + debut, m->len - debut));
+}
+
+/* replace, split, match, matchAll, search avec une expression régulière */
+static val re_chaine(js_t *j, jstr *s, val re, int op, val arg2) {
+    const regex_t *r = motif_de(j, re);
+    int caps[RE_GROUPES * 2], groupes = re_groupes(r);
+    bool global = drapeau(j, re, "global");
+    if (op == 30) {                                                       /* search */
+        return num(re_chercher(r, s->d, s->len, 0, false, caps) ? byte_to_idx(s, caps[0]) : -1);
+    }
+    if (op == 31 && !global) {                                            /* match, une seule fois */
+        return re_chercher(r, s->d, s->len, 0, false, caps) ? re_resultat(j, s, caps, groupes) : NUL;
+    }
+    jobj *liste = mkarr(j);
+    jstr *sortie = cstr(j, "");
+    int pos = 0, fait = 0, limite = op == 15 && arg2.t != T_UNDEF ? (int)to_num(j, arg2) : 1 << 30;
+    for (int essai = pos, tours = 0; essai <= s->len && tours < 20000; tours++) {
+        r = motif_de(j, re);                                              /* une fonction de remplacement a pu en compiler d'autres */
+        if (!re_chercher(r, s->d, s->len, essai, false, caps)) break;
+        int d = caps[0], f = caps[1];
+        int suivant = f > d ? f : f + 1;                                  /* une correspondance vide avance quand même */
+        while (suivant < s->len && ((uint8_t)s->d[suivant] & 0xC0) == 0x80) suivant++;
+        essai = suivant;
+        if (op == 15) {                                                   /* split */
+            if (f == d && (d == 0 || d >= s->len)) continue;
+            if (liste->len >= limite) break;
+            arr_push(j, liste, strv(mkstr(j, s->d + pos, d - pos)));
+            for (int g = 1; g < groupes && liste->len < limite; g++)
+                arr_push(j, liste, caps[2 * g] >= 0 ? strv(mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g])) : UNDEF);
+            pos = f;
+        } else if (op == 31) arr_push(j, liste, strv(mkstr(j, s->d + d, f - d)));
+        else if (op == 32) arr_push(j, liste, re_resultat(j, s, caps, groupes));
+        else {                                                            /* replace */
+            sortie = concat(j, sortie, mkstr(j, s->d + pos, d - pos));
+            jstr *par;
+            if (arg2.t == T_OBJ && arg2.o->kind != O_ARR && !est_regex(j, arg2)) {
+                val args[RE_GROUPES + 2];
+                int na = 0;
+                for (int g = 0; g < groupes; g++)
+                    args[na++] = caps[2 * g] >= 0 ? strv(mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g])) : UNDEF;
+                args[na++] = num(byte_to_idx(s, d));
+                args[na++] = strv(s);
+                par = to_str(j, call(j, arg2, UNDEF, args, na));
+            } else par = re_modele(j, to_str(j, arg2), s, caps, groupes);
+            sortie = concat(j, sortie, par);
+            pos = f;
+            fait++;
+            if (!global) break;
+        }
+    }
+    if (op == 15) {
+        if (liste->len < limite && (s->len || !liste->len)) arr_push(j, liste, strv(mkstr(j, s->d + pos, s->len - pos)));
+        return objv(liste);
+    }
+    if (op == 31) return liste->len ? objv(liste) : NUL;
+    if (op == 32) return objv(liste);
+    return strv(concat(j, sortie, mkstr(j, s->d + pos, s->len - pos)));
+}
+
 /* ---- String.prototype ---- */
 static jstr *this_str(js_t *j, val self) { return to_str(j, self); }
 static int str_find(jstr *h, jstr *nd, int from) {
@@ -2306,7 +2585,7 @@ static val s_method(js_t *j, val self, val *a, int n, jobj *fn) {
     case 15: {                                                                                                            /* split */
         jobj *o = mkarr(j);
         if (ARG(0).t == T_UNDEF) { arr_push(j, o, strv(s)); return objv(o); }
-        if (ARG(0).t == T_OBJ) throw_err(j, "TypeError", "split avec une expression régulière : pas encore pris en charge");
+        if (est_regex(j, ARG(0))) return re_chaine(j, s, a[0], 15, ARG(1));
         jstr *sep = to_str(j, ARG(0));
         int limit = ARG(1).t == T_UNDEF ? 1 << 30 : (int)to_num(j, ARG(1));
         if (!sep->len) { for (int i = 0; i < len && o->len < limit; i++) arr_push(j, o, strv(usub(j, s, i, i + 1))); return objv(o); }
@@ -2321,7 +2600,7 @@ static val s_method(js_t *j, val self, val *a, int n, jobj *fn) {
         return objv(o);
     }
     case 16: case 17: {                                                                                                  /* replace, replaceAll */
-        if (ARG(0).t == T_OBJ) throw_err(j, "TypeError", "replace avec une expression régulière : pas encore pris en charge");
+        if (est_regex(j, ARG(0))) return re_chaine(j, s, a[0], 16, ARG(1));
         jstr *nd = to_str(j, ARG(0));
         jstr *r = cstr(j, ""); int st = 0;
         for (;;) {
@@ -2337,6 +2616,11 @@ static val s_method(js_t *j, val self, val *a, int n, jobj *fn) {
         }
         if (st < s->len) r = concat(j, r, mkstr(j, s->d + st, s->len - st));
         return strv(r);
+    }
+    case 30: case 31: case 32: {                                                                                          /* search, match, matchAll */
+        val re = ARG(0);
+        if (!est_regex(j, re)) re = new_regex(j, to_str(j, re), cstr(j, op == 32 ? "g" : ""));
+        return re_chaine(j, s, re, op, UNDEF);
     }
     case 18: {                                                                                                            /* repeat */
         int k = (int)to_num(j, ARG(0));
@@ -2445,6 +2729,154 @@ static jobj *new_ns(js_t *j, const char *name) { jobj *o = mkobj(j, j->obj_proto
 static void defg(js_t *j, const char *name, native_fn f) { jobj *fo = mknative(j, f); setc(j, fo, "name", strv(cstr(j, name))); declare(j, j->global, cstr(j, name), objv(fo), false); }
 static jobj *defn_op(js_t *j, jobj *o, const char *name, native_fn f, int op) { jobj *fo = mknative(j, f); fo->data[0] = num(op); setc(j, fo, "name", strv(cstr(j, name))); setc(j, o, name, objv(fo)); return fo; }
 
+static const char PRELUDE[] =
+"var top = window, parent = window, frames = window;\n"
+"var location = { href: '', protocol: 'https:', host: '', hostname: '', port: '', pathname: '/', search: '', hash: '', origin: '',\n"
+"  replace: function () {}, assign: function () {}, reload: function () {}, toString: function () { return this.href; } };\n"
+"function __rien() {}\n"
+"function __element(nom) {\n"
+"  return { tagName: nom, nodeName: nom, nodeType: 1, style: {}, dataset: {}, children: [], childNodes: [], className: '', id: '', innerHTML: '', textContent: '',\n"
+"    classList: { add: __rien, remove: __rien, toggle: __rien, contains: function () { return false; } },\n"
+"    setAttribute: __rien, removeAttribute: __rien, getAttribute: function () { return null; }, hasAttribute: function () { return false; },\n"
+"    appendChild: function (c) { return c; }, insertBefore: function (c) { return c; }, removeChild: function (c) { return c; },\n"
+"    addEventListener: __rien, removeEventListener: __rien, focus: __rien, remove: __rien,\n"
+"    querySelector: function () { return null; }, querySelectorAll: function () { return []; }, getElementsByTagName: function () { return []; },\n"
+"    getBoundingClientRect: function () { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; } };\n"
+"}\n"
+"document.body = __element('BODY'); document.head = __element('HEAD'); document.documentElement = __element('HTML');\n"
+"document.cookie = ''; document.referrer = ''; document.readyState = 'complete'; document.location = location;\n"
+"document.createElement = function (n) { return __element(('' + n).toUpperCase()); };\n"
+"document.createTextNode = function (t) { return { nodeType: 3, textContent: t }; };\n"
+"document.removeEventListener = __rien;\n"
+"var innerWidth = 1024, innerHeight = 700, devicePixelRatio = 1;\n"
+"var removeEventListener = __rien;\n"
+"var localStorage = (function () { var d = {}; return { getItem: function (k) { return d[k] === undefined ? null : d[k]; },\n"
+"  setItem: function (k, v) { d[k] = '' + v; }, removeItem: function (k) { delete d[k]; }, clear: function () { d = {}; } }; })();\n"
+"var sessionStorage = localStorage;\n"
+"var performance = { now: function () { return __btos_maintenant(); }, mark: __rien, measure: __rien };\n"
+/* dates : calcul du calendrier (heure de Paris, sans heure d'été) */
+"var Date = function (a, b, c, d, e, f, g) {\n"
+"  var t;\n"
+"  if (a === undefined) t = __btos_maintenant();\n"
+"  else if (b === undefined) t = typeof a === 'number' ? a : (a && a._t !== undefined ? a._t : Date.parse(a));\n"
+"  else t = Date.UTC(a, b, c === undefined ? 1 : c, (d || 0) - 1, e || 0, f || 0, g || 0);\n"
+"  if (!(this instanceof Date)) return new Date().toString();\n"
+"  this._t = t;\n"
+"};\n"
+"Date.now = function () { return __btos_maintenant(); };\n"
+"Date.UTC = function (y, m, d, h, mi, s, ms) {\n"
+"  y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;\n"
+"  var a = m < 2 ? y - 1 : y, ere = Math.floor(a / 400), ae = a - ere * 400;\n"
+"  var mp = (m + 10) % 12, ja = Math.floor((153 * mp + 2) / 5) + (d === undefined ? 1 : d) - 1;\n"
+"  var je = ae * 365 + Math.floor(ae / 4) - Math.floor(ae / 100) + ja;\n"
+"  return (ere * 146097 + je - 719468) * 86400000 + (h || 0) * 3600000 + (mi || 0) * 60000 + (s || 0) * 1000 + (ms || 0);\n"
+"};\n"
+"Date.parse = function (s) {\n"
+"  var p = ('' + s).split('T'), d = p[0].split('-'), h = (p[1] || '').split(':');\n"
+"  if (d.length < 3) return NaN;\n"
+"  return Date.UTC(+d[0], d[1] - 1, +d[2], +(h[0] || 0), +(h[1] || 0), parseInt(h[2] || '0'));\n"
+"};\n"
+"function __civil(t) {\n"
+"  var j = Math.floor(t / 86400000), r = t - j * 86400000, z = j + 719468;\n"
+"  var ere = Math.floor(z / 146097), je = z - ere * 146097;\n"
+"  var ae = Math.floor((je - Math.floor(je / 1460) + Math.floor(je / 36524) - Math.floor(je / 146096)) / 365);\n"
+"  var ja = je - (365 * ae + Math.floor(ae / 4) - Math.floor(ae / 100)), mp = Math.floor((5 * ja + 2) / 153);\n"
+"  var m = mp < 10 ? mp + 3 : mp - 9;\n"
+"  return { a: ae + ere * 400 + (m <= 2 ? 1 : 0), m: m - 1, j: ja - Math.floor((153 * mp + 2) / 5) + 1, sem: (((j + 4) % 7) + 7) % 7,\n"
+"    h: Math.floor(r / 3600000), mi: Math.floor(r / 60000) % 60, s: Math.floor(r / 1000) % 60, ms: r % 1000 };\n"
+"}\n"
+"(function () {\n"
+"  var P = Date.prototype, noms = ['FullYear', 'Month', 'Date', 'Day', 'Hours', 'Minutes', 'Seconds', 'Milliseconds'];\n"
+"  var cles = ['a', 'm', 'j', 'sem', 'h', 'mi', 's', 'ms'];\n"
+"  noms.forEach(function (n, i) {\n"
+"    P['get' + n] = function () { return __civil(this._t + 3600000)[cles[i]]; };\n"
+"    P['getUTC' + n] = function () { return __civil(this._t)[cles[i]]; };\n"
+"  });\n"
+"  P.getTime = P.valueOf = function () { return this._t; };\n"
+"  P.setTime = function (t) { this._t = t; return t; };\n"
+"  P.getTimezoneOffset = function () { return -60; };\n"
+"  P.getYear = function () { return this.getFullYear() - 1900; };\n"
+"  function deux(n) { return n < 10 ? '0' + n : '' + n; }\n"
+"  P.toISOString = P.toJSON = function () { var c = __civil(this._t);\n"
+"    return c.a + '-' + deux(c.m + 1) + '-' + deux(c.j) + 'T' + deux(c.h) + ':' + deux(c.mi) + ':' + deux(c.s) + '.000Z'; };\n"
+"  P.toLocaleDateString = function () { return deux(this.getDate()) + '/' + deux(this.getMonth() + 1) + '/' + this.getFullYear(); };\n"
+"  P.toLocaleTimeString = function () { return deux(this.getHours()) + ':' + deux(this.getMinutes()) + ':' + deux(this.getSeconds()); };\n"
+"  P.toLocaleString = P.toString = function () { return this.toLocaleDateString() + ' ' + this.toLocaleTimeString(); };\n"
+"})();\n"
+/* promesses : les suites s'exécutent après le script, comme les minuteries */
+"var Promise = function (faire) {\n"
+"  var p = this; p._e = 0; p._v = undefined; p._s = [];\n"
+"  function lancer() { var s = p._s; p._s = []; for (var i = 0; i < s.length; i++) s[i](); }\n"
+"  function regler(e, v) {\n"
+"    if (p._e) return;\n"
+"    if (e === 1 && v && typeof v.then === 'function') { v.then(function (x) { regler(1, x); }, function (x) { regler(2, x); }); return; }\n"
+"    p._e = e; p._v = v; setTimeout(lancer, 0);\n"
+"  }\n"
+"  try { faire(function (v) { regler(1, v); }, function (v) { regler(2, v); }); } catch (x) { regler(2, x); }\n"
+"};\n"
+"Promise.prototype.then = function (oui, non) {\n"
+"  var p = this;\n"
+"  return new Promise(function (ok, ko) {\n"
+"    function suite() {\n"
+"      var f = p._e === 1 ? oui : non;\n"
+"      if (typeof f !== 'function') { if (p._e === 1) ok(p._v); else ko(p._v); return; }\n"
+"      try { ok(f(p._v)); } catch (x) { ko(x); }\n"
+"    }\n"
+"    if (p._e) setTimeout(suite, 0); else p._s.push(suite);\n"
+"  });\n"
+"};\n"
+"Promise.prototype['catch'] = function (non) { return this.then(undefined, non); };\n"
+"Promise.prototype['finally'] = function (f) { return this.then(function (v) { f(); return v; }, function (v) { f(); throw v; }); };\n"
+"Promise.resolve = function (v) { return new Promise(function (ok) { ok(v); }); };\n"
+"Promise.reject = function (v) { return new Promise(function (ok, ko) { ko(v); }); };\n"
+"Promise.all = function (t) { return new Promise(function (ok, ko) {\n"
+"  var r = [], reste = t.length; if (!reste) ok(r);\n"
+"  t.forEach(function (x, i) { Promise.resolve(x).then(function (v) { r[i] = v; if (--reste === 0) ok(r); }, ko); });\n"
+"}); };\n"
+"Promise.race = function (t) { return new Promise(function (ok, ko) { t.forEach(function (x) { Promise.resolve(x).then(ok, ko); }); }); };\n"
+/* collections */
+"var Map = function (t) { this._c = []; this._v = []; this.size = 0; if (t) for (var i = 0; i < t.length; i++) this.set(t[i][0], t[i][1]); };\n"
+"Map.prototype.set = function (k, v) { var i = this._c.indexOf(k); if (i < 0) { this._c.push(k); this._v.push(v); this.size++; } else this._v[i] = v; return this; };\n"
+"Map.prototype.get = function (k) { var i = this._c.indexOf(k); return i < 0 ? undefined : this._v[i]; };\n"
+"Map.prototype.has = function (k) { return this._c.indexOf(k) >= 0; };\n"
+"Map.prototype['delete'] = function (k) { var i = this._c.indexOf(k); if (i < 0) return false; this._c.splice(i, 1); this._v.splice(i, 1); this.size--; return true; };\n"
+"Map.prototype.clear = function () { this._c = []; this._v = []; this.size = 0; };\n"
+"Map.prototype.forEach = function (f) { for (var i = 0; i < this._c.length; i++) f(this._v[i], this._c[i], this); };\n"
+"Map.prototype.keys = function () { return this._c.slice(); };\n"
+"Map.prototype.values = function () { return this._v.slice(); };\n"
+"Map.prototype.entries = function () { var r = []; for (var i = 0; i < this._c.length; i++) r.push([this._c[i], this._v[i]]); return r; };\n"
+"var Set = function (t) { this._c = []; this.size = 0; if (t) for (var i = 0; i < t.length; i++) this.add(t[i]); };\n"
+"Set.prototype.add = function (v) { if (this._c.indexOf(v) < 0) { this._c.push(v); this.size++; } return this; };\n"
+"Set.prototype.has = function (v) { return this._c.indexOf(v) >= 0; };\n"
+"Set.prototype['delete'] = function (v) { var i = this._c.indexOf(v); if (i < 0) return false; this._c.splice(i, 1); this.size--; return true; };\n"
+"Set.prototype.clear = function () { this._c = []; this.size = 0; };\n"
+"Set.prototype.forEach = function (f) { for (var i = 0; i < this._c.length; i++) f(this._c[i], this._c[i], this); };\n"
+"Set.prototype.values = function () { return this._c.slice(); };\n"
+"var WeakMap = Map, WeakSet = Set;\n"
+/* divers attendus par les pages : sans effet, mais présents */
+"var Image = function () { var e = __element('IMG'); e.src = ''; return e; };\n"
+"var XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.open = __rien; this.send = __rien; this.setRequestHeader = __rien; this.abort = __rien; this.addEventListener = __rien; };\n"
+"var MutationObserver = function () { this.observe = __rien; this.disconnect = __rien; this.takeRecords = function () { return []; }; };\n"
+"var IntersectionObserver = MutationObserver, ResizeObserver = MutationObserver, PerformanceObserver = MutationObserver;\n"
+"var fetch = function () { return new Promise(function (ok, ko) { ko(new Error('fetch : pas encore disponible')); }); };\n"
+"var requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 0); };\n"
+"var matchMedia = function (q) { return { matches: false, media: q, addListener: __rien, addEventListener: __rien }; };\n"
+"var getComputedStyle = function () { return { getPropertyValue: function () { return ''; } }; };\n"
+"var customElements = { define: __rien, get: function () {}, whenDefined: function () { return Promise.resolve(); } };\n"
+"var HTMLElement = function () {}, Element = function () {}, Node = function () {}, Event = function (t) { this.type = t; };\n"
+"var CustomEvent = Event, history = { pushState: __rien, replaceState: __rien, back: __rien, length: 1 };\n"
+"var screen = { width: 1024, height: 768, availWidth: 1024, availHeight: 700, colorDepth: 24 };\n"
+"navigator.sendBeacon = function () { return true; }; navigator.cookieEnabled = true; navigator.onLine = true; navigator.languages = ['fr-FR', 'fr'];\n"
+"performance.timing = { navigationStart: __btos_maintenant(), responseStart: __btos_maintenant() };\n"
+"performance.getEntriesByType = performance.getEntriesByName = function () { return []; };\n"
+"var Uint8Array = function (n) { var t = []; if (typeof n === 'number') { for (var i = 0; i < n && i < 100000; i++) t.push(0); } else if (n) t = n.slice(); return t; };\n"
+"var Uint16Array = Uint8Array, Uint32Array = Uint8Array, Int32Array = Uint8Array;\n"
+"var Reflect = { get: function (o, k) { return o[k]; }, set: function (o, k, v) { o[k] = v; return true; }, has: function (o, k) { return k in o; },\n"
+"  apply: function (f, t, a) { return f.apply(t, a); }, ownKeys: function (o) { return Object.keys(o); } };\n"
+"Object.getOwnPropertyNames = function (o) { return Object.keys(o); };\n"
+"Object.getOwnPropertyDescriptor = function (o, k) { if (o === null || o === undefined || !(k in o)) return undefined; return { value: o[k], writable: true, enumerable: true, configurable: true }; };\n"
+"var escape = function (s) { return encodeURIComponent(s); }, unescape = function (s) { return decodeURIComponent(s); };\n";
+
 js_t *js_new(size_t arena, const js_host_t *host) {
     js_t *j = kmalloc(sizeof *j);
     if (!j) return 0;
@@ -2490,6 +2922,18 @@ js_t *js_new(size_t arena, const js_host_t *host) {
         "repeat", "padStart", "padEnd", "concat", "toString", "at", 0 };
     for (int i = 0; smeth[i]; i++) defn_op(j, j->str_proto, smeth[i], s_method, i);
     defn_op(j, j->str_proto, "valueOf", s_method, 22);
+    defn_op(j, j->str_proto, "search", s_method, 30);
+    defn_op(j, j->str_proto, "match", s_method, 31);
+    defn_op(j, j->str_proto, "matchAll", s_method, 32);
+    j->re_proto = mkobj(j, j->obj_proto);
+    defn_op(j, j->re_proto, "test", r_method, 0);
+    defn_op(j, j->re_proto, "exec", r_method, 1);
+    defn_op(j, j->re_proto, "toString", r_method, 2);
+    {
+        jobj *re = mknative(j, g_RegExp);
+        setc(j, re, "prototype", objv(j->re_proto));
+        declare(j, j->global, cstr(j, "RegExp"), objv(re), false);
+    }
     defn_op(j, j->str_proto, "toLocaleUpperCase", s_method, 10);
     defn_op(j, j->str_proto, "toLocaleLowerCase", s_method, 11);
     defn(j, j->num_proto, "toFixed", n_toFixed);
@@ -2560,7 +3004,18 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     setc(j, nav, "language", strv(cstr(j, "fr-FR")));
     declare(j, j->global, cstr(j, "globalThis"), objv(win), false);
     declare(j, j->global, cstr(j, "self"), objv(win), false);
+    defg(j, "__btos_maintenant", g_now);
+    j->window = win;
     j->jmp_ok = false;
+    {   /* ce qu'un navigateur fournit et que les pages attendent, écrit en JavaScript */
+        char err[120];
+        if (!js_run(j, PRELUDE, sizeof PRELUDE - 1, 0, 0, err, sizeof err)) {
+#ifdef JS_TEST
+            fprintf(stderr, "prelude : %s\n", err);
+#endif
+        }
+        j->steps = 0;
+    }
     return j;
 }
 

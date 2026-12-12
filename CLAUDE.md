@@ -47,6 +47,8 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - HTTPS : crypto.c (primitives testées contre les vecteurs de référence) + tls.c (TLS 1.3 client). `http_get(..., https, ...)`.
   Les certificats sont vérifiés (x509.c, pk.c, racines.h), sans révocation ; code non relu par une personne.
 - Navigateur : browser.c, analyse HTML tolérante → liste de « runs » (morceaux de texte positionnés), recalculée si la largeur change.
+- Expressions régulières : regex.c (aussi sans noyau). Toute commande qui compile js.c sur PC doit ajouter regex.c.
+- `var` est « hissé » dans la fonction ; l'analyse en avance (`arrow_ahead`) ne doit rien allouer (`lex_t.muet`).
 - JavaScript : js.c (sans dépendance au noyau, testable sur PC avec `tests/js/lancer.sh`). Mémoire en « arène »
   libérée d'un coup ; limites : 8 millions d'étapes, 70 appels imbriqués. Dans le noyau, toujours passer par
   `kjs_run()` (jsrun.c) qui utilise une pile dédiée de 4 Mo.

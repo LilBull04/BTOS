@@ -1307,19 +1307,19 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         bool runnable = !type[0] || strstr(type, "javascript") || strstr(type, "ecmascript");
         if (!runnable) { i = end - 1; continue; }
         scripts++;
-        if (!js) { js = js_new(32u << 20, &h); if (!js) break; }
+        if (!js) { js = js_new(96u << 20, &h); if (!js) js = js_new(32u << 20, &h); if (!js) break; }
         const char *code = html + te + 1; int clen = ce - te - 1;
         uint8_t *dl = 0;
         if (src[0]) {                                     /* script externe : seulement s'il est raisonnable */
             char u[512], host[256], path[400]; int port; bool https;
-            if (ext >= 4 || !url_resolve(b->url, src, u, sizeof u) || !url_split(u, host, &port, path, &https)) { i = end - 1; continue; }
+            if (ext >= 8 || !url_resolve(b->url, src, u, sizeof u) || !url_split(u, host, &port, path, &https)) { i = end - 1; continue; }
             ext++;
             snprintf(b->status, sizeof b->status, "Chargement d'un script (%s)...", host);
             wm_dirty(); wm_pump();
             http_resp_t r;
             bool got = http_get(host, port, path, https, &r);
             if (!wm_alive(w)) { if (got) kfree(r.body); break; }
-            if (!got || r.status != 200 || r.len > 200000) { if (got) kfree(r.body); i = end - 1; continue; }
+            if (!got || r.status != 200 || r.len > 600000) { if (got) kfree(r.body); i = end - 1; continue; }
             dl = r.body; code = (char *)r.body; clen = r.len;
         }
         snprintf(b->status, sizeof b->status, "Exécution de JavaScript (%d)...", scripts);
