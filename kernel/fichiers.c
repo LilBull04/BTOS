@@ -331,8 +331,21 @@ static void petit_bouton(surface_t *s, rect_t c, rect_t r, const char *signe, bo
     draw_text_center(s, font_bold, r, signe, actif ? theme_ui()->texte : theme_ui()->doux);
 }
 
-static void texte_coupe(surface_t *s, rect_t r, const char *t, uint32_t col, bool centre) {
-    surface_t k = *s; set_clip(&k, r);
+static void texte_coupe(surface_t *s, rect_t r, const char *texte, uint32_t col, bool centre) {
+    char t[160];
+    strncpy(t, texte, sizeof t - 4); t[sizeof t - 4] = 0;
+    if (text_width(font_ui, t) > r.w) {                     /* « Un nom trop lon... » */
+        int n = strlen(t);
+        do {
+            do n--; while (n > 0 && ((uint8_t)t[n] & 0xC0) == 0x80);
+            strcpy(t + n, "...");
+        } while (n > 0 && text_width(font_ui, t) > r.w);
+    }
+    surface_t k = *s;
+    rect_t z = s->clip;                                     /* on reste dans la zone déjà autorisée */
+    int x0 = r.x > z.x ? r.x : z.x, y0 = r.y > z.y ? r.y : z.y;
+    int x1 = r.x + r.w < z.x + z.w ? r.x + r.w : z.x + z.w, y1 = r.y + r.h < z.y + z.h ? r.y + r.h : z.y + z.h;
+    set_clip(&k, (rect_t){ x0, y0, x1 - x0, y1 - y0 });
     int l = text_width(font_ui, t);
     int x = centre && l < r.w ? r.x + (r.w - l) / 2 : r.x;
     draw_text(&k, font_ui, x, r.y + (r.h - font_ui->height) / 2, t, col);
