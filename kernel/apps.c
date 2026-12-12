@@ -499,8 +499,59 @@ typedef struct { char path[128]; char *buf; int len, cur; bool modified; } notes
 
 static rect_t notes_save_btn(rect_t c) { return (rect_t){ c.w - 128, 7, 120, 32 }; }
 
+/* liste des notes à gauche (masquée si la fenêtre est étroite) */
+#define NOTES_MAX_LISTE 24
+static int notes_marge(rect_t c) { return c.w >= 500 ? 172 : 0; }
+static int notes_liste(const char **out) {
+    int n = 0;
+    for (int i = 0; i < vfs_count() && n < NOTES_MAX_LISTE; i++) {
+        vfs_file_t *f = vfs_get(i);
+        if (!f->is_dir && vfs_in_dir(f->name, "/Documents") && (ends_with(f->name, ".txt") || ends_with(f->name, ".md"))) out[n++] = f->name;
+    }
+    return n;
+}
+static rect_t notes_ligne(int i) { return (rect_t){ 6, 48 + i * 28, 160, 26 }; }
+
+static void notes_charger(window_t *w, const char *path) {
+    notes_t *n = w->data;
+    n->len = n->cur = 0; n->modified = false;
+    n->path[0] = 0;
+    strcpy(w->title, "Bloc-notes");
+    if (!path) return;
+    vfs_file_t *f = vfs_find(path);
+    strncpy(n->path, path, sizeof n->path - 1);
+    if (f) {
+        /* convertit les octets Latin-1 isolés en UTF-8 */
+        for (uint32_t i = 0; i < f->size && n->len < NOTE_MAX - 4; ) {
+            const char *p = (const char *)f->data + i;
+            int ch = utf8_next(&p);
+            i = (const uint8_t *)p - f->data;
+            if (ch == '\r') continue;
+            n->len += utf8_put(n->buf + n->len, ch > 255 ? '?' : ch);
+        }
+    }
+    snprintf(w->title, sizeof w->title, "Bloc-notes - %s", vfs_basename(n->path));
+}
+
 static void notes_paint(window_t *w, surface_t *s, rect_t c) {
     notes_t *n = w->data;
+    int marge = notes_marge(c);
+    if (marge) {
+        fill_round(s, c.x, c.y, marge - 8, c.h, 10, RGBA(255, 255, 255, 120));
+        rect_t plus = { c.x + 6, c.y + 7, marge - 20, 32 };
+        button(s, plus, "+ Nouvelle note", false);
+        static const char *noms[NOTES_MAX_LISTE];
+        int nn = notes_liste(noms);
+        surface_t g = *s; set_clip(&g, (rect_t){ c.x, c.y, marge - 14, c.h });
+        for (int i = 0; i < nn; i++) {
+            rect_t r = notes_ligne(i); r.x += c.x; r.y += c.y;
+            if (r.y + r.h > c.y + c.h - 4) break;
+            bool ici = !stricmp(noms[i], n->path);
+            if (ici) fill_round(&g, r.x, r.y, r.w - 8, r.h, 8, ACCENT);
+            draw_text(&g, font_ui, r.x + 10, r.y + (r.h - font_ui->height) / 2, vfs_basename(noms[i]), ici ? RGB(255, 255, 255) : TEXT);
+        }
+        c.x += marge; c.w -= marge;
+    }
     fill_round(s, c.x, c.y, c.w, 46, 10, RGBA(255, 255, 255, 120));
     char t[160];
     snprintf(t, sizeof t, "%s%s", n->path[0] ? vfs_basename(n->path) : "Sans titre", n->modified ? " •" : "");
@@ -604,29 +655,41 @@ static void notes_key(window_t *w, int k) {
 }
 
 static void notes_mouse(window_t *w, int ev, int x, int y) {
-    if (ev == EV_DOWN && in_r(notes_save_btn(wm_client(w)), x, y)) notes_save(w);
+    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
+    notes_t *n = w->data;
+    rect_t c = wm_client(w);
+    int marge = notes_marge(c);
+    if (marge && x < marge) {
+        static const char *noms[NOTES_MAX_LISTE];
+        int nn = notes_liste(noms), choix = -1;
+        for (int i = 0; i < nn; i++) if (in_r(notes_ligne(i), x, y)) choix = i;
+        bool nouvelle = in_r((rect_t){ 6, 7, marge - 20, 32 }, x, y);
+        if (choix < 0 && !nouvelle) return;
+        char cible[128] = "";
+        if (choix >= 0) strncpy(cible, noms[choix], sizeof cible - 1);
+        if (n->modified && n->len) notes_save(w);             /* rien ne se perd en changeant de note */
+        notes_charger(w, choix >= 0 ? cible : 0);
+        wm_dirty();
+        return;
+    }
+    c.w -= marge;
+    if (in_r(notes_save_btn(c), x - marge, y)) notes_save(w);
+}
+
+static void notes_fermer(window_t *w) {
+    notes_t *n = w->data;
+    if (n->modified && n->len) notes_save(w);
+    kfree(n->buf);
+    kfree(n);
+    w->data = 0;
 }
 
 window_t *app_notes(const char *path) {
-    window_t *w = wm_open("Bloc-notes", ICON_NOTES, 600, 440);
+    window_t *w = wm_open("Bloc-notes", ICON_NOTES, 700, 440);
     notes_t *n = kcalloc(sizeof *n);
     n->buf = kcalloc(NOTE_MAX);
-    if (path) {
-        vfs_file_t *f = vfs_find(path);
-        strncpy(n->path, path, sizeof n->path);
-        if (f) {
-            /* convertit les octets Latin-1 isolés en UTF-8 */
-            for (uint32_t i = 0; i < f->size && n->len < NOTE_MAX - 4; ) {
-                const char *p = (const char *)f->data + i;
-                int ch = utf8_next(&p);
-                i = (const uint8_t *)p - f->data;
-                if (ch == '\r') continue;
-                n->len += utf8_put(n->buf + n->len, ch > 255 ? '?' : ch);
-            }
-        }
-        snprintf(w->title, sizeof w->title, "Bloc-notes — %s", vfs_basename(path));
-    }
-    w->data = n; w->paint = notes_paint; w->key = notes_key; w->mouse = notes_mouse;
+    w->data = n; w->paint = notes_paint; w->key = notes_key; w->mouse = notes_mouse; w->on_close = notes_fermer;
+    notes_charger(w, path);
     return w;
 }
 

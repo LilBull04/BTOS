@@ -44,6 +44,7 @@ static uint32_t *bmp_decode(const uint8_t *d, int len, int *w, int *h) {
     int32_t l = lire32(d + 18), ht = lire32(d + 22);
     int bpp = d[28] | (d[29] << 8);
     bool bas_en_haut = ht > 0;
+    if (ht < -4096) return 0;                  /* valeur absurde : la négation déborderait */
     if (ht < 0) ht = -ht;
     if (l <= 0 || ht <= 0 || l > 4096 || ht > 4096 || (bpp != 24 && bpp != 32) || lire32(d + 30) > 3) return 0;
     uint32_t ligne = ((uint32_t)l * (bpp / 8) + 3) & ~3u;
