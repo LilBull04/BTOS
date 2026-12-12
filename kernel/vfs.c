@@ -3,6 +3,9 @@
 
 static vfs_file_t files[VFS_MAX];
 static int nfiles;
+static const vfs_store_t *store;
+
+void vfs_set_store(const vfs_store_t *s) { store = s; }
 
 static uint32_t octal(const char *s, int n) {
     uint32_t v = 0;
@@ -43,17 +46,27 @@ vfs_file_t *vfs_find(const char *path) {
 
 vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size) {
     vfs_file_t *f = vfs_find(path);
+    if (f && f->is_dir) return 0;
     if (!f) {
+        char parent[128]; strncpy(parent, path, sizeof parent);
+        char *sl = 0;
+        for (char *c = parent; *c; c++) if (*c == '/') sl = c;
+        if (sl && sl != parent) { *sl = 0; if (!vfs_mkdir(parent)) return 0; }    /* dossiers parents */
         if (nfiles >= VFS_MAX) return 0;
         f = &files[nfiles++];
         strncpy(f->name, path, sizeof f->name);
-        f->is_dir = false;
+        vfs_file_t *pd = sl && sl != parent ? vfs_find(parent) : 0;          /* même casse que le dossier existant */
+        if (pd && strlen(pd->name) == (size_t)(sl - parent)) memcpy(f->name, pd->name, sl - parent);
+        f->is_dir = false; f->owned = false; f->data = 0;
     }
     uint8_t *buf = kmalloc(size + 1);
     memcpy(buf, data, size);
     buf[size] = 0;
+    if (f->owned && f->data) kfree(f->data);        /* après la copie : data peut être l'ancien contenu */
     f->data = buf;
+    f->owned = true;
     f->size = size;
+    if (store && !store->write(path, data, size)) kprintf("VFS : %s non enregistre sur le disque\n", path);
     return f;
 }
 
@@ -61,7 +74,7 @@ vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size) {
 bool vfs_in_dir(const char *path, const char *dir) {
     size_t dl = strlen(dir);
     if (dl == 1) dl = 0;                       /* racine "/" */
-    if (strncmp(path, dir, dl) != 0 || path[dl] != '/' || !path[dl + 1]) return false;
+    if (strnicmp(path, dir, dl) != 0 || path[dl] != '/' || !path[dl + 1]) return false;
     for (const char *p = path + dl + 1; *p; p++) if (*p == '/') return false;
     return true;
 }
@@ -82,24 +95,30 @@ int vfs_remove(const char *path) {
             nfiles--; removed++;
         } else i++;
     }
+    if (removed && store) store->remove(path);
     return removed;
 }
 
 /* crée un dossier (et ses parents) */
 bool vfs_mkdir(const char *path) {
     char p[128]; strncpy(p, path, sizeof p);
+    bool created = false;
     for (char *c = p + 1;; c++) {
         if (*c == '/' || !*c) {
             char save = *c; *c = 0;
-            if (!vfs_find(p)) {
+            vfs_file_t *e = vfs_find(p);
+            if (e && !e->is_dir) return false;                 /* un fichier porte déjà ce nom */
+            if (!e) {
                 if (nfiles >= VFS_MAX) return false;
+                created = true;
                 vfs_file_t *f = &files[nfiles++];
                 strncpy(f->name, p, sizeof f->name);
-                f->is_dir = true; f->data = 0; f->size = 0;
+                f->is_dir = true; f->data = 0; f->size = 0; f->owned = false;
             }
             *c = save;
             if (!save) break;
         }
     }
+    if (store && created) store->mkdir(path);
     return true;
 }

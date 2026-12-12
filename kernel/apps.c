@@ -1,4 +1,5 @@
 /* BTOS — applications intégrées : Terminal, Fichiers, Bloc-notes, À propos */
+#include "disk.h"
 #include "wm.h"
 #include "vfs.h"
 #include "pe.h"
@@ -6,7 +7,7 @@
 #include "js.h"
 #include "jsrun.h"
 
-#define VERSION "0.8 « BTIA »"
+#define VERSION "0.11 « Racines »"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -184,7 +185,8 @@ static void cmd_help(window_t *w) {
         "  cat <fichier>     affiche un fichier texte (alias : type)\n"
         "  ouvrir <fichier>  ouvre un fichier ou un dossier dans son application\n"
         "  <programme.exe>   lance un programme Windows\n"
-        "  echo <texte>      affiche un texte\n"
+        "  echo <texte> [> fichier]  affiche un texte, ou l'écrit dans un fichier\n"
+        "  md <dossier>      crée un dossier ; del <nom> supprime\n"
         "  heure             affiche la date et l'heure\n"
         "  mem               mémoire utilisée\n"
         "  reseau            état de la connexion (alias : ipconfig)\n"
@@ -195,8 +197,11 @@ static void cmd_help(window_t *w) {
         "  ia [question]     assistant IA local (fenêtre, ou réponse ici)\n"
         "  ver               version de BTOS\n"
         "  clavier azerty|qwerty   change la disposition du clavier\n"
+        "  ecran [LxH]       taille de l'écran (ex : ecran 1280x720)\n"
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
+        "  disque            où est enregistré C:\\ ; « disque installer » ouvre l'installateur\n"
+        "  usb [ejecter]     ouvre la clé USB dans C:\\USB (FAT32 ou exFAT), ou la libère\n"
         "  redemarrer, eteindre\n");
 }
 
@@ -233,7 +238,28 @@ static void term_exec(window_t *w, char *line) {
     if (!stricmp(line, "aide") || !stricmp(line, "help") || !strcmp(line, "?")) cmd_help(w);
     else if (!stricmp(line, "effacer") || !stricmp(line, "cls") || !stricmp(line, "clear")) { t->n = 0; term_newline(t); }
     else if (!stricmp(line, "ver")) tprintf(w, "BTOS version %s — noyau 32 bits écrit de zéro.\n", VERSION);
-    else if (!stricmp(line, "echo")) tprintf(w, "%s\n", arg);
+    else if (!stricmp(line, "echo")) {
+        char *gt = arg; while (*gt && *gt != '>') gt++;    /* echo texte > fichier */
+        if (!*gt) gt = 0;
+        if (!gt) tprintf(w, "%s\n", arg);
+        else {
+            char *e = gt; while (e > arg && e[-1] == ' ') e--;
+            *e = 0; gt++; while (*gt == ' ') gt++;
+            path_resolve(t->cwd, gt, path, sizeof path);
+            char txt[300]; int n = snprintf(txt, sizeof txt, "%s\n", arg);
+            if (!*gt || !vfs_write(path, txt, n)) tprintf(w, "Impossible d'écrire %s\n", gt);
+        }
+    }
+    else if (!stricmp(line, "md") || !stricmp(line, "mkdir")) {
+        path_resolve(t->cwd, arg, path, sizeof path);
+        if (!*arg || !vfs_mkdir(path)) tprintf(w, "Impossible de créer %s\n", arg);
+    }
+    else if (!stricmp(line, "del") || !stricmp(line, "rm")) {
+        path_resolve(t->cwd, arg, path, sizeof path);
+        if (!*arg || !strnicmp(path, "/Systeme", 8)) tprintf(w, "Refusé : %s\n", arg);
+        else if (!wm_confirm("Supprimer", "Supprimer définitivement ce fichier ou ce dossier ?")) tprintf(w, "Annulé.\n");
+        else if (!vfs_remove(path)) tprintf(w, "Introuvable : %s\n", arg);
+    }
     else if (!stricmp(line, "mem")) tprintf(w, "Mémoire : %u Ko utilisés sur %u Ko\n", heap_used() / 1024, heap_total() / 1024);
     else if (!stricmp(line, "heure") || !stricmp(line, "date")) {
         rtc_time_t r; rtc_read(&r);
@@ -318,6 +344,19 @@ static void term_exec(window_t *w, char *line) {
         }
     }
     else if (!stricmp(line, "web")) app_browser(*arg ? arg : 0);
+    else if (!stricmp(line, "ecran") || !stricmp(line, "écran")) {
+        int ew = 0, eh = 0; const char *c = arg;
+        while (*c >= '0' && *c <= '9') ew = ew * 10 + *c++ - '0';
+        while (*c == 'x' || *c == 'X' || *c == ' ' || *c == '*') c++;
+        while (*c >= '0' && *c <= '9') eh = eh * 10 + *c++ - '0';
+        if (!*arg) {
+            tprintf(w, "Écran : %d x %d. Tailles proposées :", screen.w, screen.h);
+            for (int i = 0; screen_modes[i][0]; i++) tprintf(w, " %dx%d", screen_modes[i][0], screen_modes[i][1]);
+            tprintf(w, "\n%s", gfx_can_set_mode() ? "Exemple : ecran 1280x720\n" : "Cette carte graphique ne permet pas de changer la taille.\n");
+        } else if (!ew || !eh) tprintf(w, "Taille invalide (exemple : ecran 1280x720)\n");
+        else if (wm_set_resolution(ew, eh)) tprintf(w, "Écran : %d x %d\n", screen.w, screen.h);
+        else tprintf(w, "Impossible de passer en %d x %d sur cette machine.\n", ew, eh);
+    }
     else if (!stricmp(line, "distant")) app_remote(*arg ? arg : 0);
     else if (!stricmp(line, "ia")) {
         if (!*arg) app_ai();
@@ -339,6 +378,20 @@ static void term_exec(window_t *w, char *line) {
             t->cur = 8; tprintf(w, "Tapez du JavaScript, par exemple : [1,2,3].map(x => x * 2)\nTapez .quitter pour revenir au terminal.\n");
             t->cur = 7;
         }
+    }
+    else if (!stricmp(line, "disque") && !stricmp(arg, "installer")) app_installer();
+    else if (!stricmp(line, "usb")) {
+        char msg[300];
+        if (!stricmp(arg, "ejecter") || !stricmp(arg, "éjecter")) usb_eject(msg, sizeof msg);
+        else { tprintf(w, "Recherche des clés USB...\n"); usb_mount(msg, sizeof msg); }
+        tprintf(w, "%s\n", msg);
+        wm_notify(msg);
+    }
+    else if (!stricmp(line, "disque")) {
+        tprintf(w, "%s\n", storage_info());
+        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo (%s)\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048),
+                                        disk_get(i)->kind == DISK_AHCI ? "SATA" : disk_get(i)->kind == DISK_USB ? "clé USB" : "IDE");
+        if (!disk_count()) tprintf(w, "  aucun disque IDE ou SATA détecté\n");
     }
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();
@@ -659,6 +712,59 @@ static void about_paint(window_t *w, surface_t *s, rect_t c) {
 window_t *app_about(void) {
     window_t *w = wm_open("À propos de BTOS", ICON_ABOUT, 440, 390);
     w->paint = about_paint;
+    w->resizable = false;
+    return w;
+}
+
+/* ================================================================ taille de l'écran */
+const int screen_modes[][2] = {
+    { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 },
+    { 1360, 768 }, { 1440, 900 }, { 1600, 900 }, { 1680, 1050 }, { 1920, 1080 }, { 0, 0 }
+};
+#define NMODES 10
+
+static rect_t mode_btn(rect_t c, int i) {
+    int bw = (c.w - 60) / 2;
+    return (rect_t){ c.x + 20 + (i % 2) * (bw + 20), c.y + 70 + (i / 2) * 46, bw, 36 };
+}
+
+static void screen_paint(window_t *w, surface_t *s, rect_t c) {
+    (void)w;
+    fill_round(s, c.x, c.y, c.w, c.h, 10, RGBA(255, 255, 255, 150));
+    char t[80];
+    snprintf(t, sizeof t, "Taille actuelle : %d × %d", screen.w, screen.h);
+    draw_text(s, font_bold, c.x + 20, c.y + 22, t, TEXT);
+    if (!gfx_can_set_mode()) {
+        draw_text(s, font_ui, c.x + 20, c.y + 60, "La carte graphique de cet ordinateur ne permet pas", TEXT);
+        draw_text(s, font_ui, c.x + 20, c.y + 80, "encore de changer la taille (possible dans QEMU", TEXT);
+        draw_text(s, font_ui, c.x + 20, c.y + 100, "et VirtualBox).", TEXT);
+        return;
+    }
+    for (int i = 0; i < NMODES; i++) {
+        rect_t r = mode_btn(c, i);
+        bool cur = screen_modes[i][0] == screen.w && screen_modes[i][1] == screen.h;
+        fill_round(s, r.x, r.y, r.w, r.h, 10, cur ? RGB(80, 120, 255) : RGBA(255, 255, 255, 190));
+        snprintf(t, sizeof t, "%d × %d", screen_modes[i][0], screen_modes[i][1]);
+        draw_text_center(s, font_ui, r, t, cur ? RGB(255, 255, 255) : TEXT);
+    }
+}
+
+static void screen_mouse(window_t *w, int ev, int x, int y) {
+    if (ev != EV_DOWN || !gfx_can_set_mode()) return;
+    rect_t c = wm_client(w); c.x = c.y = 0;
+    for (int i = 0; i < NMODES; i++) {
+        rect_t r = mode_btn(c, i);
+        if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
+        if (!wm_set_resolution(screen_modes[i][0], screen_modes[i][1]))
+            wm_notify("Cette taille n'est pas possible sur cette machine.");
+        wm_dirty();
+        return;
+    }
+}
+
+window_t *app_screen(void) {
+    window_t *w = wm_open("Taille de l'écran", ICON_SCREEN, 420, 366);
+    w->paint = screen_paint; w->mouse = screen_mouse;
     w->resizable = false;
     return w;
 }

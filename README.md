@@ -52,6 +52,27 @@ modèle installé. Pour que BTIA puisse agir sur BTOS, le modèle doit savoir ut
 Limite : BTIA modifie les fichiers, réglages et programmes JavaScript de BTOS, mais pas le code compilé du noyau
 pendant qu'il tourne (il faudrait un compilateur dans BTOS).
 
+## YouTube dans le navigateur de BTOS (v0.9)
+
+Le navigateur affiche YouTube dans une vue dessinée par BTOS : recherche, catégories, grille de miniatures, page vidéo
+avec lecteur, description et suggestions. Les vidéos se lisent dans BTOS (le son viendra avec le pilote AC97).
+C'est **yt-dlp sur le PC** qui parle à YouTube, via une petite passerelle locale ; BTOS lit le résultat lui-même.
+
+Installation sur le PC, **une seule fois** :
+
+```bash
+sh tools/installer-pc.sh
+```
+
+Elle installe yt-dlp, fait démarrer la passerelle toute seule à chaque ouverture de session (127.0.0.1 seulement)
+et ajoute une icône **BTOS** sur le Bureau et dans le menu des applications (`--retirer` pour tout enlever).
+Ensuite : double-clic sur **BTOS**, puis sur **YouTube** (bureau ou dock de BTOS), et on tape sa recherche
+directement dans la barre YouTube.
+
+| Accueil | Page vidéo |
+|---|---|
+| ![](docs/captures/youtube-accueil.png) | ![](docs/captures/youtube-video-page.png) |
+
 ## Le vrai YouTube dans BTOS (Écran distant)
 
 BTOS ne sait pas encore afficher lui-même des sites aussi complexes que YouTube. En attendant, l'application

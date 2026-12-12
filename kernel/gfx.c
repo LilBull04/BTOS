@@ -24,6 +24,47 @@ void gfx_init(multiboot_info_t *mb) {
     kprintf("Ecran : %ux%u, %u bpp\n", screen.w, screen.h, fb_bpp);
 }
 
+/* ---------------------------------------------------------------- changement de résolution
+ * La carte graphique standard de QEMU (et celles de Bochs et VirtualBox) a des registres « BGA » :
+ * port 0x1CE = numéro du registre, port 0x1CF = valeur. 0 = identifiant, 1 = largeur, 2 = hauteur,
+ * 3 = bits par pixel, 4 = activation (1 = actif, 0x40 = mémoire linéaire). La mémoire d'écran ne bouge pas. */
+static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
+static inline uint16_t inw(uint16_t p) { uint16_t v; __asm__ volatile("inw %1,%0" : "=a"(v) : "Nd"(p)); return v; }
+static uint16_t bga_read(int i) { outw(0x1CE, i); return inw(0x1CF); }
+static void bga_write(int i, uint16_t v) { outw(0x1CE, i); outw(0x1CF, v); }
+
+bool gfx_can_set_mode(void) {
+    uint16_t id = bga_read(0);
+    return id >= 0xB0C2 && id <= 0xB0CF;              /* version 2 ou plus : 32 bits par pixel */
+}
+
+bool gfx_set_mode(int w, int h) {
+    if (!gfx_can_set_mode() || w < 640 || h < 480 || w > 2560 || h > 1600) return false;
+    uint32_t *px = kmalloc((size_t)w * h * 4);
+    if (!px) return false;
+    bga_write(4, 0);                                   /* désactive pendant le changement */
+    bga_write(1, w);
+    bga_write(2, h);
+    bga_write(3, 32);
+    bga_write(6, w);                                   /* largeur virtuelle = largeur : pas de décalage */
+    bga_write(8, 0); bga_write(9, 0);
+    bga_write(4, 0x41);                                /* actif + mémoire linéaire */
+    if (bga_read(1) != w || bga_read(2) != h) {        /* refusé (trop grand pour la mémoire vidéo ?) */
+        bga_write(4, 0);
+        bga_write(1, screen.w); bga_write(2, screen.h); bga_write(3, 32); bga_write(6, screen.w);
+        bga_write(4, 0x41);
+        kfree(px);
+        return false;
+    }
+    kfree(screen.px);
+    screen.px = px; screen.w = w; screen.h = h;
+    memset(screen.px, 0, (size_t)w * h * 4);
+    fb_pitch = w * 4; fb_bpp = 32;
+    reset_clip(&screen);
+    kprintf("Ecran : %dx%d\n", w, h);
+    return true;
+}
+
 void gfx_present(void) {
     if (fb_bpp == 32) {
         for (int y = 0; y < screen.h; y++)

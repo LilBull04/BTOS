@@ -6,7 +6,7 @@
 #define WIN_RADIUS 14
 
 enum { EV_DOWN, EV_UP, EV_MOVE, EV_DBLCLICK };
-enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER, ICON_REMOTE, ICON_AI };
+enum { ICON_TERMINAL, ICON_FILES, ICON_NOTES, ICON_ABOUT, ICON_EXE, ICON_FOLDER, ICON_TEXT, ICON_FILE, ICON_PRISM, ICON_BROWSER, ICON_REMOTE, ICON_AI, ICON_YOUTUBE, ICON_SCREEN, ICON_DISK };
 
 typedef struct window window_t;
 struct window {
@@ -41,6 +41,10 @@ void wm_message_box(const char *title, const char *text);   /* boîte modale (bl
 void wm_notify(const char *text);
 bool wm_confirm(const char *title, const char *text);       /* Oui / Non */
 bool wm_set_theme(const char *name);
+bool wm_set_resolution(int w, int h);      /* change la taille de l'écran ; faux si impossible */
+extern const int screen_modes[][2];        /* tailles proposées (largeur, hauteur), terminé par {0, 0} */
+window_t *app_screen(void);                /* fenêtre « Taille de l'écran » */
+window_t *app_installer(void);                             /* install.c */
 const char *wm_theme_list(void);
 int  wm_list_windows(char *out, int max);
 bool wm_close_title(const char *title);                           /* petite notification en haut à droite */
@@ -55,6 +59,7 @@ window_t *app_files(const char *dir);
 window_t *app_notes(const char *path);
 window_t *app_about(void);
 window_t *app_browser(const char *url);
+window_t *app_youtube(void);              /* navigateur ouvert sur YouTube */
 window_t *app_remote(const char *addr);
 window_t *app_ai(void);                   /* assistant IA local (Ollama sur le PC) */
 void ai_ask_terminal(window_t *term, const char *question);

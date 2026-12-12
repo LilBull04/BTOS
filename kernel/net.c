@@ -571,6 +571,7 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
 }
 
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
+int http_wait_ms;                     /* silence toléré en HTTP (ms) ; 0 = 8 s par défaut */
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     int prev = tcp_use(0);                       /* le navigateur utilise toujours la connexion 0 */
     bool ok = http_get_slot(host, port, path, https, r);
@@ -584,17 +585,20 @@ static bool http_get_slot(const char *host, uint16_t port, const char *path, boo
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }
     if (https && !tls_handshake(host, r->error, sizeof r->error)) { tcp_close(); return false; }
-    char req[1400], cookie[300] = "";
+    char req[1400], cookie[300] = "", hostport[280];
+    /* l'en-tête Host porte le port s'il n'est pas celui par défaut (la passerelle s'en sert pour ses liens) */
+    if (port != (https ? 443 : 80)) snprintf(hostport, sizeof hostport, "%s:%u", host, port);
+    else snprintf(hostport, sizeof hostport, "%s", host);
     if (http_cookie && http_cookie[0]) snprintf(cookie, sizeof cookie, "Cookie: %s\r\n", http_cookie);
     int n = snprintf(req, sizeof req,
         "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\n"
         "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8\r\n"
         "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\n%sConnection: close\r\n\r\n",
-        path, host, http_ua && http_ua[0] ? http_ua : "Mozilla/5.0 (compatible; BTOS-Navigateur/0.5)", cookie);
+        path, hostport, http_ua && http_ua[0] ? http_ua : "Mozilla/5.0 (compatible; BTOS-Navigateur/0.5)", cookie);
     bool sent = https ? tls_write(req, n) : tcp_send(req, n);
     if (!sent) { strcpy(r->error, "Connexion interrompue."); tcp_close(); return false; }
     uint8_t *buf;
-    int len = https ? tls_read_all(&buf, 4 << 20, 10000) : tcp_recv_all(&buf, 4 << 20, 8000);
+    int len = https ? tls_read_all(&buf, 4 << 20, 10000) : tcp_recv_all(&buf, 4 << 20, http_wait_ms ? http_wait_ms : 8000);
     tcp_close();
     if (!buf) { strcpy(r->error, "Connexion chiffrée interrompue."); return false; }
     int he = find(buf, len, "\r\n\r\n");

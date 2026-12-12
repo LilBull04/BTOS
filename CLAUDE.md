@@ -20,7 +20,24 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
 - Fenêtres : `window_t` avec des fonctions `paint`, `key`, `mouse`. Une app = une fonction `app_xxx()` dans apps.c.
-- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Écriture en RAM seulement.
+- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Si BTOS est installé sur un disque ATA
+  (install.c), les fichiers de la partition FAT32 sont chargés par-dessus au démarrage et chaque `vfs_write`,
+  `vfs_remove`, `vfs_mkdir` est aussi écrit sur le disque (`vfs_set_store`). `\Systeme` vient toujours de l'archive.
+- Disque : ata.c (IDE en PIO, sans IRQ, + liste commune des disques), ahci.c (SATA/AHCI par DMA, emplacement de
+  commande 0, sans IRQ ; adresses physiques = adresses du noyau car pas de pagination), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat),
+  exfat.c (exFAT, appelé par les fonctions `fat_*` quand le volume est en exFAT ; testé sur PC contre le pilote exFAT
+  du noyau Linux monté par udisks : `tests/exfat/lancer.sh`, et vérifié par `tests/exfat/verif.py`).
+  Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le
+  noyau ELF et l'initrd, mode VESA, infos Multiboot), noyau au secteur 64, partition FAT32 à partir du secteur 32768 (16 Mo).
+  BIOS (Legacy) seulement, pas d'UEFI ni de NVMe pour l'instant.
+- USB : usb.c (xHCI sans IRQ ; hubs USB 2 et 1.1 en cascade, 5 étages, avec « route string » et TT ; pas la partie
+  SuperSpeed des hubs USB 3) : claviers et souris en protocole « boot » (rapports traduits en codes PS/2
+  et passés à `kbd_inject` / `mouse_inject`, répétition des touches faite par logiciel, lus par `usb_poll` à chaque
+  tour de boucle) et clés USB Bulk-Only/SCSI. Démarré automatiquement après `wm_init` (il faut l'horloge) ; la
+  commande `usb` cherche les clés branchées depuis (aussi sur les hubs). Pas de détection du débranchement. La clé FAT32 ou exFAT apparaît dans `C:\USB` (fichiers chargés en mémoire, 96 Mo au plus) ;
+  `install.c` aiguille les écritures : `/USB/...` → clé, le reste → disque d'installation. Test : `-device qemu-xhci
+  -device usb-storage` (voir docs/FEUILLE-DE-ROUTE.md). Test SATA : `qemu-system-i386 -machine q35 ...`. Le noyau et le chargeur sont copiés dans l'initrd
+  (`\Systeme\noyau.elf`, `\Systeme\demarrage\`) par le Makefile pour que l'installateur les trouve.
 - .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
   **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.
   Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
@@ -32,7 +49,11 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - JavaScript : js.c (sans dépendance au noyau, testable sur PC avec `tests/js/lancer.sh`). Mémoire en « arène »
   libérée d'un coup ; limites : 8 millions d'étapes, 70 appels imbriqués. Dans le noyau, toujours passer par
   `kjs_run()` (jsrun.c) qui utilise une pile dédiée de 4 Mo.
-- YouTube : browser.c extrait `ytInitialData` / `ytInitialPlayerResponse` et les fait exécuter avec
+- YouTube (v0.9) : si la passerelle du PC répond (10.0.2.2:8090, tools/passerelle-youtube.py, yt-dlp + ffmpeg),
+  youtube.com est demandé en `/api/...` (texte « BTYT1 », champs séparés par des tabulations) et dessiné par la
+  « vue YouTube » de browser.c (`yt_parse`, `yt_render`, `yt_click`). Vidéo : video.c lit le flux BTV1 (TCP n° 3).
+  Exception à « tout de zéro » : yt-dlp et ffmpeg tournent sur le PC, jamais dans le noyau.
+- YouTube sans passerelle : browser.c extrait `ytInitialData` / `ytInitialPlayerResponse` et les fait exécuter avec
   `rootfs/Systeme/youtube.js` (pages de test dans `tests/youtube/`, sortie identique sous Node.js).
 - TCP : plusieurs connexions (emplacements). `tcp_use(n)` choisit la connexion courante ; le navigateur utilise
   l'emplacement 0, l'écran distant le 1. Toujours restaurer l'emplacement précédent.

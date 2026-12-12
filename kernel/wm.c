@@ -180,6 +180,30 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         fill_rect(s, cx - r * 85 / 100, cy + r / 2, r * 170 / 100, lw > 1 ? lw - 1 : 1, c);
         break;
     }
+    case ICON_SCREEN: {                     /* moniteur avec flèches d'agrandissement */
+        icon_base(s, x, y, sz, RGB(120, 140, 170), RGB(60, 74, 110));
+        fill_round(s, x + u * 18 / 100, y + u * 24 / 100, u * 64 / 100, u * 42 / 100, u / 20 + 1, RGBA(255, 255, 255, 235));
+        fill_round(s, x + u * 23 / 100, y + u * 29 / 100, u * 54 / 100, u * 32 / 100, u / 30 + 1, RGB(90, 200, 255));
+        fill_rect(s, x + u * 46 / 100, y + u * 66 / 100, u * 8 / 100 + 1, u * 8 / 100, RGBA(255, 255, 255, 235));
+        fill_round(s, x + u * 34 / 100, y + u * 73 / 100, u * 32 / 100, u * 6 / 100 + 1, 2, RGBA(255, 255, 255, 235));
+        break;
+    }
+    case ICON_DISK: {                       /* disque dur : boîtier gris + voyant bleu */
+        icon_base(s, x, y, sz, RGB(150, 160, 180), RGB(80, 90, 112));
+        fill_round(s, x + u * 18 / 100, y + u * 30 / 100, u * 64 / 100, u * 40 / 100, u / 12 + 1, RGBA(255, 255, 255, 235));
+        fill_rect(s, x + u * 26 / 100, y + u * 52 / 100, u * 30 / 100, u * 4 / 100 + 1, RGB(150, 160, 180));
+        fill_round(s, x + u * 64 / 100, y + u * 49 / 100, u * 9 / 100 + 1, u * 9 / 100 + 1, u * 5 / 100 + 1, RGB(80, 120, 255));
+        break;
+    }
+    case ICON_YOUTUBE: {                    /* rectangle rouge arrondi + triangle « lecture » */
+        icon_base(s, x, y, sz, RGB(255, 72, 72), RGB(200, 0, 0));
+        int cx = x + u * 54 / 100, cy = y + u / 2, h = u * 34 / 100;
+        for (int k = 0; k < h; k++) {               /* triangle pointe à droite */
+            int half = (h - k) / 2;
+            fill_rect(s, cx - h / 2 + k, cy - half, 1, 2 * half + 1, RGB(255, 255, 255));
+        }
+        break;
+    }
     case ICON_REMOTE: {                     /* écran + flèche : affichage d'un autre ordinateur */
         icon_base(s, x, y, sz, RGB(255, 120, 120), RGB(210, 50, 80));
         fill_round(s, x + u * 18 / 100, y + u * 24 / 100, u * 64 / 100, u * 42 / 100, u / 16 + 1, RGBA(255, 255, 255, 240));
@@ -271,6 +295,27 @@ void wm_focus(window_t *w) {
     dirty = true;
 }
 
+/* change la taille de l'écran et réarrange le bureau ; faux si la carte graphique refuse */
+bool wm_set_resolution(int w, int h) {
+    if (w == screen.w && h == screen.h) return true;
+    if (!gfx_set_mode(w, h)) return false;
+    surface_free(wall); surface_free(wall_blur); wall = wall_blur = 0;
+    make_wallpaper();
+    for (window_t *t = windows; t; t = t->next) {
+        if (t->maximized) { t->x = 6; t->y = 6; t->w = screen.w - 12; t->h = screen.h - 86; continue; }
+        if (t->w > screen.w - 12) t->w = screen.w - 12;
+        if (t->h > screen.h - 86) t->h = screen.h - 86;
+        if (t->x + t->w > screen.w - 6) t->x = screen.w - 6 - t->w;
+        if (t->y + t->h > screen.h - 80) t->y = screen.h - 80 - t->h;
+        if (t->x < 6) t->x = 6;
+        if (t->y < 6) t->y = 6;
+    }
+    if (mx >= screen.w) mx = screen.w - 1;
+    if (my >= screen.h) my = screen.h - 1;
+    dirty = true;
+    return true;
+}
+
 static void toggle_max(window_t *w) {
     if (w->maximized) { w->x = w->sx; w->y = w->sy; w->w = w->sw; w->h = w->sh; w->maximized = false; }
     else {
@@ -339,6 +384,7 @@ static const launcher_t desk_items[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "Chrome distant", ICON_REMOTE, "app:remote" },
     { "BTIA", ICON_AI, "app:ai" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -349,16 +395,20 @@ static const launcher_t desk_items[] = {
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "BTIA", ICON_AI, "app:ai" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
     { "À propos", ICON_ABOUT, "app:about" },
 };
-#define NPIN 6
+#define NPIN 7
 static const launcher_t menu_items[] = {
     { "BTIA (IA locale)", ICON_AI, "app:ai" },
     { "Navigateur web", ICON_BROWSER, "app:browser" },
-    { "Écran distant (vrai YouTube)", ICON_REMOTE, "app:remote" },
+    { "YouTube", ICON_YOUTUBE, "app:youtube" },
+    { "Chrome distant (écran du PC)", ICON_REMOTE, "app:remote" },
+    { "Taille de l'écran", ICON_SCREEN, "app:screen" },
+    { "Installer BTOS sur le disque", ICON_DISK, "app:installer" },
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
     { "Bloc-notes", ICON_NOTES, "app:notes" },
@@ -366,7 +416,7 @@ static const launcher_t menu_items[] = {
     { "Fenetre.exe (graphique)", ICON_EXE, "/Programmes/fenetre.exe" },
     { "À propos de BTOS", ICON_ABOUT, "app:about" },
 };
-#define NMENU 9
+#define NMENU 12
 
 static void launch(const char *t) {
     if (!strcmp(t, "app:terminal")) app_terminal();
@@ -374,12 +424,19 @@ static void launch(const char *t) {
     else if (!strcmp(t, "app:notes")) app_notes(0);
     else if (!strcmp(t, "app:about")) app_about();
     else if (!strcmp(t, "app:browser")) app_browser(0);
+    else if (!strcmp(t, "app:youtube")) app_youtube();
+    else if (!strcmp(t, "app:screen")) app_screen();
+    else if (!strcmp(t, "app:installer")) app_installer();
     else if (!strcmp(t, "app:remote")) app_remote(0);
     else if (!strcmp(t, "app:ai")) app_ai();
     else open_path(t, 0);
 }
 
-static rect_t desk_rect(int i) { return (rect_t){ 18, 10 + i * 84, 88, 82 }; }
+/* icônes du bureau en colonnes, selon la hauteur de l'écran (le dock reste libre) */
+static rect_t desk_rect(int i) {
+    int per_col = (screen.h - 90) / 84; if (per_col < 1) per_col = 1;
+    return (rect_t){ 18 + (i / per_col) * 96, 10 + (i % per_col) * 84, 88, 82 };
+}
 
 /* éléments du dock : 0 = Démarrer, 1..NPIN = épinglés, puis fenêtres non épinglées */
 #define DOCK_ITEM 46
@@ -398,7 +455,10 @@ static rect_t dock_rect(void) {
         if (pinned_for(t) == -1) dock_extra[ndock_extra++] = t;
     int n = 1 + NPIN + ndock_extra;
     int w = n * (DOCK_ITEM + DOCK_GAP) + DOCK_GAP + (ndock_extra ? 14 : 0) + 14;
-    return (rect_t){ (screen.w - w) / 2, screen.h - 70, w, 62 };
+    int x = (screen.w - w) / 2;
+    if (x + w > screen.w - 160) x = screen.w - 160 - w;    /* petit écran : on laisse la place à l'horloge */
+    if (x < 8) x = 8;
+    return (rect_t){ x, screen.h - 70, w, 62 };
 }
 
 static rect_t dock_item(int i) {
@@ -409,11 +469,18 @@ static rect_t dock_item(int i) {
     return (rect_t){ x, d.y + 8, DOCK_ITEM, DOCK_ITEM };
 }
 
+/* le menu s'adapte à la hauteur de l'écran : les éléments se resserrent si la place manque */
+static int menu_step(void) {
+    rect_t d = dock_rect();
+    int avail = d.y - 12 - 8, step = (avail - 88 - 66) / NMENU;
+    return step > 46 ? 46 : (step < 30 ? 30 : step);
+}
 static rect_t menu_rect(void) {
     rect_t d = dock_rect();
-    return (rect_t){ d.x, d.y - 12 - 568, 320, 568 };
+    int h = 88 + NMENU * menu_step() + 66;
+    return (rect_t){ d.x, d.y - 12 - h, 320, h };
 }
-static rect_t menu_item(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12, m.y + 88 + i * 46, m.w - 24, 42 }; }
+static rect_t menu_item(int i) { rect_t m = menu_rect(); int st = menu_step(); return (rect_t){ m.x + 12, m.y + 88 + i * st, m.w - 24, st - 4 }; }
 static rect_t menu_power(int i) { rect_t m = menu_rect(); return (rect_t){ m.x + 12 + i * 150, m.y + m.h - 54, 144, 40 }; }
 
 static void glass_panel(rect_t r, int rad, int tint) {
@@ -502,7 +569,8 @@ static void paint_menu(void) {
     for (int i = 0; i < NMENU; i++) {
         rect_t r = menu_item(i);
         if (hover_menu == i) fill_round(&screen, r.x, r.y, r.w, r.h, 10, RGBA(255, 255, 255, 150));
-        draw_icon(&screen, menu_items[i].icon, r.x + 8, r.y + 6, 30);
+        int is = r.h - 8 < 30 ? r.h - 8 : 30;
+        draw_icon(&screen, menu_items[i].icon, r.x + 8 + (30 - is) / 2, r.y + (r.h - is) / 2, is);
         draw_text(&screen, font_ui, r.x + 50, r.y + (r.h - font_ui->height) / 2, menu_items[i].label, RGB(20, 24, 40));
     }
     const char *pw[] = { "Redémarrer", "Éteindre" };
