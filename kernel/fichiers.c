@@ -147,6 +147,8 @@ typedef struct {
     char saisie[96]; int nsaisie; int mode;      /* 0, 1 renommer, 2 nouveau dossier, 3 nouveau document */
     int menu, mx, my, survol;                    /* menu du clic droit */
     char frappe[32]; int nfrappe; uint32_t derniere_frappe;
+    char porte[128];                             /* élément en cours de glisser-déposer */
+    bool glisse; int px, py;
     char presse[128]; bool couper;
 } fich_t;
 
@@ -399,6 +401,16 @@ static void peindre(window_t *w, surface_t *s, rect_t c) {
     char st[64]; snprintf(st, sizeof st, "%d élément%s", n, n > 1 ? "s" : "");
     draw_text(s, font_ui, c.x + lb + 16, c.y + c.h - 22, st, T->doux);
 
+    if (g->glisse) {                                         /* l'icône suit le pointeur */
+        vfs_file_t *f = vfs_find(g->porte);
+        if (f) {
+            draw_icon(s, icone_fichier(f), c.x + g->px - 18, c.y + g->py - 18, 36);
+            const char *nom = vfs_basename(f->name);
+            int lt = text_width(font_ui, nom) + 14;
+            fill_round(s, c.x + g->px - lt / 2, c.y + g->py + 20, lt, 22, 8, accent());
+            draw_text(s, font_ui, c.x + g->px - lt / 2 + 7, c.y + g->py + 22, nom, RGB(255, 255, 255));
+        }
+    }
     if (g->mode) {                                           /* saisie d'un nom */
         rect_t d = { c.x + c.w / 2 - 150, c.y + c.h / 2 - 50, 300, 100 };
         shadow(s, d.x, d.y, d.w, d.h, 14, 14, 90);
@@ -434,9 +446,51 @@ static int case_sous(fich_t *g, rect_t c, int x, int y) {
     return -1;
 }
 
+static const char *cible_depot(fich_t *g, rect_t c, int x, int y) {
+    int lb = largeur_barre(c);
+    for (int i = 0; i < NLIEUX; i++) if (dans((rect_t){ 6, 50 + i * 34, lb - 12, 30 }, x, y)) return LIEUX[i].dir;
+    int i = case_sous(g, c, x, y);
+    const char *p = i >= 0 ? article(g, i) : 0;
+    vfs_file_t *f = p ? vfs_find(p) : 0;
+    return f && f->is_dir ? f->name : 0;
+}
+
+static void deposer(window_t *w, const char *cible) {
+    fich_t *g = w->data;
+    char dir[128], orig[128], d[128];
+    strncpy(dir, cible, sizeof dir - 1); dir[sizeof dir - 1] = 0;
+    strncpy(orig, g->porte, sizeof orig - 1); orig[sizeof orig - 1] = 0;
+    int lo = strlen(orig);
+    if (!strnicmp(dir, orig, lo) && (dir[lo] == '/' || !dir[lo])) return;      /* sur lui-même ou dans lui-même */
+    if (!stricmp(dir, CORBEILLE)) { jeter(orig); return; }
+    if (protege(orig)) { wm_notify("Cet élément appartient au système : il est protégé."); return; }
+    if (strcmp(dir, "/") && !vfs_find(dir)) vfs_mkdir(dir);
+    joindre(dir, vfs_basename(orig), d, sizeof d);
+    if (!stricmp(d, orig)) return;                                             /* déjà là */
+    nom_libre(dir, vfs_basename(orig), d, sizeof d);
+    if (copier_vers(orig, d)) vfs_remove(orig);
+    else wm_notify("Impossible de déplacer ici : rien n'a changé.");
+}
+
 static void souris(window_t *w, int ev, int x, int y) {
     fich_t *g = w->data;
     rect_t c = wm_client(w);
+    if (ev == EV_MOVE) {
+        if (!g->porte[0]) return;
+        if (!g->glisse && (x - g->px) * (x - g->px) + (y - g->py) * (y - g->py) < 64) return;
+        g->glisse = true; g->px = x; g->py = y;
+        wm_dirty();
+        return;
+    }
+    if (ev == EV_UP) {
+        if (g->glisse) {
+            const char *cible = cible_depot(g, c, x, y);
+            if (cible) { deposer(w, cible); g->sel = -1; }
+        }
+        g->porte[0] = 0; g->glisse = false;
+        wm_dirty();
+        return;
+    }
     if (ev != EV_DOWN && ev != EV_DBLCLICK && ev != EV_DROIT) return;
     wm_dirty();
     if (g->menu) {
@@ -473,7 +527,11 @@ static void souris(window_t *w, int ev, int x, int y) {
             return;
         }
     g->sel = case_sous(g, c, x, y);
-    if (ev == EV_DBLCLICK && g->sel >= 0) ouvrir(w, g->sel);
+    if (ev == EV_DBLCLICK && g->sel >= 0) { g->porte[0] = 0; ouvrir(w, g->sel); }
+    else if (g->sel >= 0) {
+        const char *p = article(g, g->sel);
+        if (p) { strncpy(g->porte, p, sizeof g->porte - 1); g->px = x; g->py = y; g->glisse = false; }
+    }
 }
 
 static bool survol(window_t *w, int x, int y) {
