@@ -299,17 +299,22 @@ static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
 }
 
 /* ======================================================= fenêtres */
+int wm_bas_libre(void);
 window_t *wm_open(const char *title, int icon, int w, int h) {
     window_t *win = kcalloc(sizeof *win);
     strncpy(win->title, title, sizeof win->title);
     win->icon = icon;
+    int lmax = screen.w - 12, hmax = screen.h - 44 - wm_bas_libre();     /* toute fenêtre tient entre la pastille et le dock */
+    if (w > lmax) w = lmax;
+    if (h > hmax) h = hmax;
     win->w = w; win->h = h;
     static int cascade;
     win->x = (screen.w - w) / 2 + 40 + cascade * 30;
     win->y = (screen.h - h) / 2 - 70 + cascade * 26;
     if (win->x < 120) win->x = 120;
     if (win->x + w > screen.w - 10) win->x = screen.w - w - 10 > 10 ? screen.w - w - 10 : 10;
-    if (win->y < 10) win->y = 10;
+    if (win->y + h > screen.h - wm_bas_libre()) win->y = screen.h - wm_bas_libre() - h;
+    if (win->y < 44) win->y = 44;               /* sinon la pastille du haut cache les boutons */
     cascade = (cascade + 1) % 6;
     win->resizable = true;
     if (!windows) windows = win;
