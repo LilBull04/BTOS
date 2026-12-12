@@ -44,6 +44,7 @@ void code_definir(const char *nouveau);       /* vide : retire le code */
 void presse_copier(const char *t, int n);      /* presse-papiers commun à toutes les applications */
 const char *presse_texte(void);
 
+void prefs_reinitialiser(void);    /* réglages d'origine ; le code de session reste */
 void prefs_lire(void);              /* au démarrage */
 void prefs_enregistrer(void);       /* et applique (clavier, fuseau) */
 

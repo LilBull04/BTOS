@@ -146,6 +146,7 @@ typedef struct {
     bool liste;
     char saisie[96]; int nsaisie; int mode;      /* 0, 1 renommer, 2 nouveau dossier, 3 nouveau document */
     int menu, mx, my, survol;                    /* menu du clic droit */
+    char frappe[32]; int nfrappe; uint32_t derniere_frappe;
     char presse[128]; bool couper;
 } fich_t;
 
@@ -506,6 +507,15 @@ static void touche(window_t *w, int k) {
             else { g->saisie[g->nsaisie++] = 0xC0 | (k >> 6); g->saisie[g->nsaisie++] = 0x80 | (k & 0x3F); }
             g->saisie[g->nsaisie] = 0;
         }
+        return;
+    }
+    if (k > 32 && k < 127) {                              /* début d'un nom : on saute dessus */
+        if (ticks - g->derniere_frappe > 100) g->nfrappe = 0;
+        g->derniere_frappe = ticks;
+        if (g->nfrappe < 30) g->frappe[g->nfrappe++] = k;
+        g->frappe[g->nfrappe] = 0;
+        for (int i = 0; i < n; i++)
+            if (!strnicmp(vfs_basename(it[i]->name), g->frappe, g->nfrappe)) { g->sel = i; break; }
         return;
     }
     if (k == 27) g->menu = 0;

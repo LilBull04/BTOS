@@ -15,7 +15,7 @@ static const struct { const char *nom; uint32_t couleur; } CAT[NB_CAT] = {
     { "Sécurité",      RGB(180, 60, 60) },
 };
 
-enum { A_RIEN, A_CAT, A_SOMBRE, A_CLAIR, A_ACCENT, A_BASCULE, A_FOND, A_DOCK, A_MODE, A_LUMIERE, A_VOLUME, A_AZERTY, A_FUSEAU, A_VEILLE, A_CHAMP, A_POSER, A_RETIRER, A_VERROU };
+enum { A_RIEN, A_CAT, A_SOMBRE, A_CLAIR, A_ACCENT, A_BASCULE, A_FOND, A_DOCK, A_MODE, A_LUMIERE, A_VOLUME, A_AZERTY, A_FUSEAU, A_VEILLE, A_CHAMP, A_POSER, A_RETIRER, A_VERROU, A_ORIGINE };
 typedef struct { rect_t r; int action, arg; bool *b; } zone_t;
 #define MAX_ZONES 64
 typedef struct {
@@ -268,6 +268,8 @@ static int page(reg_t *g, surface_t *s, int x, int y0, int l) {
         unsigned sec = ticks / 100;
         snprintf(t, sizeof t, "%u h %02u min", sec / 3600, sec / 60 % 60);
         y += info(s, x, y, l, "Allumé depuis", t);
+        choix_pastille(g, s, (rect_t){ x, y + 4, 240, 32 }, "Réinitialiser les réglages", false, A_ORIGINE, 0);
+        y += 44;
         break;
     }
     }
@@ -374,6 +376,12 @@ static void souris(window_t *w, int ev, int x, int y) {
         case A_POSER: poser_code(g, false); break;
         case A_RETIRER: poser_code(g, true); break;
         case A_VERROU: reglages_verrouiller(); break;
+        case A_ORIGINE:
+            if (wm_confirm("Réglages", "Remettre tous les réglages comme au premier jour ?\nVos fichiers et votre code de session sont gardés.")) {
+                prefs_reinitialiser();
+                wm_refaire_fond();
+            }
+            break;
         }
         wm_dirty();
         return;

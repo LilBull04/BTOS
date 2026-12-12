@@ -478,8 +478,50 @@ static void term_memoriser(const char *l) {
     term_pos = term_nhist;
 }
 
+static void term_completer(term_t *t) {
+    int d = t->ilen;
+    while (d > 0 && t->input[d - 1] != ' ') d--;
+    const char *mot = t->input + d;
+    int lm = strlen(mot);
+    static const char *const commandes[] = { "aide", "cat", "cd", "clavier", "copier", "del", "deplacer", "disque", "echo",
+        "ecran", "effacer", "eteindre", "fond", "fuseau", "heure", "ls", "md", "mem", "ouvrir", "ping", "redemarrer",
+        "reseau", "theme", "usb", "ver", "web" };
+    char commun[200] = "";
+    int n = 0;
+    bool dossier = false;
+    /* le premier mot peut être une commande ; les suivants sont des fichiers */
+    char dir[160]; strncpy(dir, t->cwd, sizeof dir - 1); dir[sizeof dir - 1] = 0;
+    int base = 0;
+    for (int i = 0; i < lm; i++) if (mot[i] == '/' || mot[i] == '\\') base = i + 1;
+    if (base) { char p[160]; memcpy(p, mot, base); p[base] = 0; path_resolve(t->cwd, p, dir, sizeof dir); }
+    const char *debut = mot + base;
+    int ld = strlen(debut);
+    int total = (d == 0 ? (int)(sizeof commandes / sizeof *commandes) : 0) + vfs_count();
+    for (int i = 0; i < total; i++) {
+        const char *nom;
+        bool rep = false;
+        if (d == 0 && i < (int)(sizeof commandes / sizeof *commandes)) nom = commandes[i];
+        else {
+            vfs_file_t *f = vfs_get(d == 0 ? i - (int)(sizeof commandes / sizeof *commandes) : i);
+            if (!vfs_in_dir(f->name, dir)) continue;
+            nom = vfs_basename(f->name);
+            rep = f->is_dir;
+        }
+        if (strnicmp(nom, debut, ld)) continue;
+        if (!n++) { strncpy(commun, nom, sizeof commun - 1); dossier = rep; }
+        else { int k = 0; while (commun[k] && nom[k] && (commun[k] | 32) == (nom[k] | 32)) k++; commun[k] = 0; }
+    }
+    if (!n || (int)strlen(commun) < ld) return;
+    int pos = d + base;
+    for (int i = 0; commun[i] && pos < (int)sizeof t->input - 3; i++) t->input[pos++] = commun[i];
+    if (n == 1 && pos < (int)sizeof t->input - 2) t->input[pos++] = dossier ? '/' : ' ';
+    t->input[pos] = 0;
+    t->ilen = pos;
+}
+
 static void term_key(window_t *w, int k) {
     term_t *t = w->data;
+    if (k == '\t') { term_completer(t); return; }
     if (k == KEY_UP || k == KEY_DOWN) { term_rappeler(t, k == KEY_UP ? -1 : 1); return; }
     if (k == KEY_CTRL + 'v') {
         for (const char *p = presse_texte(); *p && *p != '\n' && t->ilen < (int)sizeof t->input - 3;) t->input[t->ilen++] = *p++;

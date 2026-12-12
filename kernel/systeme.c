@@ -63,7 +63,19 @@ static void appliquer(void) {
     tz_offset = P.fuseau;
 }
 
+static prefs_t defaut;                  /* copie des valeurs de départ, faite avant de lire le fichier */
+static bool defaut_note;
+void prefs_reinitialiser(void) {
+    if (!defaut_note) return;
+    char code[65];
+    memcpy(code, P.code, sizeof code);
+    P = defaut;
+    memcpy(P.code, code, sizeof code);
+    prefs_enregistrer();
+}
+
 void prefs_lire(void) {
+    if (!defaut_note) { defaut = P; defaut_note = true; }
     vfs_file_t *f = vfs_find(FICHIER);
     if (f) {
         const char *p = (const char *)f->data, *fin = p + f->size;

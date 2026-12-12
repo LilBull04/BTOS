@@ -2,6 +2,9 @@
  * Mines (déminer une grille), Serpent, Fusion (additionner des tuiles) et Briques (casser un mur). */
 #include "systeme.h"
 #include "wm.h"
+#include "vfs.h"
+
+#define RECORDS "/Reglages/jeux.txt"
 
 enum { J_ACCUEIL, J_MINES, J_SERPENT, J_FUSION, J_BRIQUES };
 #define MC 10                  /* Mines : côté de la grille */
@@ -184,6 +187,26 @@ static void briques_pas(jeux_t *g) {
     }
 }
 
+static void records_lire(int *r) {
+    vfs_file_t *f = vfs_find(RECORDS);
+    if (!f) return;
+    const char *p = (const char *)f->data, *fin = p + f->size;
+    for (int i = 1; i < 5 && p < fin; i++) {
+        int v = 0;
+        while (p < fin && *p >= '0' && *p <= '9' && v < 10000000) v = v * 10 + *p++ - '0';
+        r[i] = v;
+        while (p < fin && *p != '\n') p++;
+        p++;
+    }
+}
+static void records_ecrire(const int *r) {
+    char t[80];
+    int n = snprintf(t, sizeof t, "%d\n%d\n%d\n%d\n", r[1], r[2], r[3], r[4]);
+    vfs_file_t *f = vfs_find(RECORDS);
+    if (f && f->size == (uint32_t)n && !memcmp(f->data, t, n)) return;   /* rien de neuf */
+    vfs_write(RECORDS, t, n);
+}
+
 static void nouvelle_partie(jeux_t *g) {
     graine ^= ticks * 2654435761u + 1;
     g->fini = g->gagne = false; g->score = 0;
@@ -307,6 +330,7 @@ static void peindre(window_t *w, surface_t *s, rect_t c) {
 
 /* ---------------------------------------------------------------- événements */
 static void ouvrir_jeu(jeux_t *g, int j) {
+    records_ecrire(g->record);
     g->jeu = j;
     nouvelle_partie(g);
     snprintf(fenetre->title, sizeof fenetre->title, "%s", j ? NOMS[j] : "Jeux");
@@ -394,7 +418,7 @@ static void battement(void) {
     }
 }
 
-static void fermeture(window_t *w) { kfree(w->data); w->data = 0; fenetre = 0; }
+static void fermeture(window_t *w) { records_ecrire(((jeux_t *)w->data)->record); kfree(w->data); w->data = 0; fenetre = 0; }
 
 window_t *app_jeux(void) {
     static bool inactif;
@@ -402,6 +426,7 @@ window_t *app_jeux(void) {
     if (!inactif) { inactif = true; wm_add_idle(battement); }
     window_t *w = wm_open("Jeux", ICON_JEUX, 520, 500);
     w->data = kcalloc(sizeof(jeux_t));
+    records_lire(((jeux_t *)w->data)->record);
     w->paint = peindre; w->mouse = souris; w->hover = survol; w->key = touche; w->on_close = fermeture;
     fenetre = w;
     return w;
