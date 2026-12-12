@@ -1278,7 +1278,10 @@ void wm_pump(void) {
         dirty = true;
     }
 
-    if (P.economiseur && !veille_active && ticks - derniere_action > 18000) veille_commencer();
+    /* pas pendant qu'on regarde une vidéo, un site, l'écran distant ou une installation */
+    bool on_regarde = focused && !focused->minimized && (focused->icon == ICON_BROWSER || focused->icon == ICON_YOUTUBE
+                      || focused->icon == ICON_REMOTE || focused->icon == ICON_DISK);
+    if (P.economiseur && !veille_active && !on_regarde && ticks - derniere_action > 18000) veille_commencer();
     if (veille_active) {
         static uint32_t pas;
         if (ticks - pas >= 8) {
