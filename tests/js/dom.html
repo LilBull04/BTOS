@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Essai DOM</title><style>.x{color:red}</style></head>
+<body>
+<h1 id="titre">Avant</h1>
+<noscript><p>Activez JavaScript</p></noscript>
+<ul id="liste"></ul>
+<div class="boite a"><p class="m">Un <b>gras</b> &amp; &eacute;</p><p>Deux</p></div>
+<div id="cache">à retirer</div>
+<script>
+function v(n, a, b) { var x = JSON.stringify(a), y = JSON.stringify(b); console.log((x === y ? "ok " : "ECHEC ") + n + (x === y ? "" : " " + x + " au lieu de " + y)); }
+var t = document.getElementById("titre");
+v("lecture", [t.textContent, t.tagName, t.id, t.parentNode === document.body], ["Avant", "H1", "titre", true]);
+t.textContent = "Après <script>";
+var u = document.querySelector("ul#liste");
+for (let i = 1; i <= 3; i++) { const li = document.createElement("li"); li.textContent = "élément " + i; li.className = "item"; li.setAttribute("data-n", i); u.appendChild(li); }
+v("enfants", [u.children.length, u.firstChild.textContent, u.lastElementChild.dataset.n, document.querySelectorAll("#liste > li.item").length], [3, "élément 1", "3", 3]);
+v("selecteurs", [document.querySelectorAll("div p").length, document.querySelector(".boite.a > p.m b").textContent, document.querySelectorAll("li:nth-child(2), h1").length, document.querySelector('[data-n="2"]').textContent], [2, "gras", 2, "élément 2"]);
+v("entites", document.querySelector("p.m").textContent, "Un gras & é");
+v("innerHTML lecture", document.querySelector("p.m").innerHTML, "Un <b>gras</b> &amp; &eacute;");
+var d = document.querySelector(".boite");
+d.insertAdjacentHTML("beforeend", "<p id='neuf'>Trois <em>neuf</em></p>");
+v("html insere", [document.getElementById("neuf").textContent, d.children.length], ["Trois neuf", 3]);
+document.getElementById("cache").remove();
+v("retrait", document.getElementById("cache"), null);
+d.classList.add("z"); d.classList.remove("a"); d.classList.toggle("boite");
+v("classes", [d.className, d.classList.contains("z"), d.matches("div.z"), d.querySelector("p").closest("div") === d], ["z", true, true, true]);
+d.style.backgroundColor = "blue"; d.style.display = "none"; d.style.display = "";
+v("style", [d.getAttribute("style"), d.style.backgroundColor], ["background-color: blue", "blue"]);
+var a = document.createElement("a"); a.href = "autre.html"; document.body.appendChild(a); a.textContent = "lien";
+v("adresses", [a.href, a.getAttribute("href"), location.hostname, location.search], ["https://exemple.fr/dossier/autre.html", "autre.html", "exemple.fr", "?a=1"]);
+document.write("<p>écrit par " + "document.write</p>");
+var n = 0;
+document.addEventListener("DOMContentLoaded", function () { n++; var p = document.createElement("p"); p.textContent = "chargé " + n; document.body.appendChild(p); });
+window.onload = function () { v("evenements", [n, document.readyState], [1, "complete"]); };
+var b = document.createElement("button"); b.addEventListener("click", function (e) { v("clic", [e.type, e.target === b], ["click", true]); }); document.body.appendChild(b); b.click();
+setTimeout(function () { document.getElementById("titre").textContent += " !"; }, 50);
+v("titre", [document.title, document.head.tagName, document.documentElement.tagName, document.getElementsByTagName("li").length], ["Essai DOM", "HEAD", "HTML", 3]);
+</script>
+<p>Fin</p>
+</body></html>
+<div class="p"><span>a</span><span class="q">b</span></div>
+<script>
+v("pseudos", [document.querySelectorAll(".p span:not(.q)").length, document.querySelector("body:not(.zz) .p > span:first-of-type").textContent, document.querySelectorAll(".p:has(.q)").length, document.querySelectorAll(".p span:nth-of-type(2)").length], [1, "a", 1, 1]);
+</script>

@@ -1288,7 +1288,8 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
     h.ud = pc; h.print = pg_print; h.write = pg_write; h.alert = pg_alert; h.get_html = pg_get; h.set_html = pg_set;
     h.title = b->title;
     js_t *js = 0;
-    int ok = 0, bad = 0, scripts = 0, ext = 0;
+    int ok = 0, bad = 0, scripts = 0, ext = 0, scripts_vus = 0;
+    bool dom = false;
     char first_err[160] = "";
     char *res = 0; int rlen = 0, rcap = 0;
     int copied = 0;
@@ -1300,6 +1301,7 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         char type[48] = "", src[480] = "";
         attr(html + i + 7, te - i - 7, "type", type, sizeof type);
         attr(html + i + 7, te - i - 7, "src", src, sizeof src);
+        scripts_vus++;
         int ce = te + 1;
         while (ce + 9 <= len && strnicmp(html + ce, "</script", 8)) ce++;
         int end = ce; while (end < len && html[end] != '>') end++;
@@ -1307,7 +1309,11 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         bool runnable = !type[0] || strstr(type, "javascript") || strstr(type, "ecmascript");
         if (!runnable) { i = end - 1; continue; }
         scripts++;
-        if (!js) { js = js_new(96u << 20, &h); if (!js) js = js_new(32u << 20, &h); if (!js) break; }
+        if (!js) {
+            js = js_new(96u << 20, &h); if (!js) js = js_new(32u << 20, &h); if (!js) break;
+            js_set_limit(js, 20000000);
+            dom = js_dom_charger(js, html, len, b->url);
+        }
         const char *code = html + te + 1; int clen = ce - te - 1;
         uint8_t *dl = 0;
         if (src[0]) {                                     /* script externe : seulement s'il est raisonnable */
@@ -1326,15 +1332,39 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         wm_dirty();
         pc->olen = 0;
         char err[200];
+        if (dom) js_dom_script(js, scripts_vus - 1);
         if (kjs_run(js, code, clen, 0, 0, err, sizeof err)) ok++;
         else { bad++; if (!first_err[0]) snprintf(first_err, sizeof first_err, "%s", err); }
         if (dl) kfree(dl);
         if (!wm_alive(w)) break;
+        if (dom) {                                        /* le DOM reçoit ce que le script a écrit */
+            if (pc->olen) js_dom_ecrit(js, pc->out, pc->olen);
+            i = end - 1;
+            continue;
+        }
         /* le script est remplacé par ce qu'il a écrit avec document.write */
         RAPP(html + copied, i - copied);
         if (pc->olen) RAPP(pc->out, pc->olen);
         copied = end;
         i = end - 1;
+    }
+    if (dom) {
+        int n = 0;
+        char *neuf = wm_alive(w) ? js_dom_fin(js, &n) : 0;
+        js_free(js);
+        if (pc->out) kfree(pc->out);
+        kfree(pc);
+        if (res) kfree(res);
+        if (bad) snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d/%d scripts exécutés (%s)", ok, ok + bad, first_err);
+        else snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d script%s exécuté%s", ok, ok > 1 ? "s" : "", ok > 1 ? "s" : "");
+        if (neuf) {                              /* par prudence : un script raté ne doit pas vider la page */
+            int avant, apres, s1, s2;
+            page_stats(html, len, &avant, &s1);
+            page_stats(neuf, n, &apres, &s2);
+            if (apres < avant / 3) { kfree(neuf); neuf = 0; }
+        }
+        if (neuf) *outlen = n;
+        return neuf;
     }
     if (js) js_free(js);
     if (!scripts) { kfree(pc); if (res) kfree(res); return 0; }

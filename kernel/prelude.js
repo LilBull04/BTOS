@@ -157,6 +157,8 @@ var screen = { width: 1024, height: 768, availWidth: 1024, availHeight: 700, col
 navigator.sendBeacon = function () { return true; }; navigator.cookieEnabled = true; navigator.onLine = true; navigator.languages = ['fr-FR', 'fr'];
 performance.timing = { navigationStart: __btos_maintenant(), responseStart: __btos_maintenant() };
 performance.getEntriesByType = performance.getEntriesByName = function () { return []; };
+performance.navigation = { type: 0, redirectCount: 0 };
+performance.timeOrigin = __btos_maintenant();
 function __typee(coupe) {
   return function (n) { var t = [], i; if (typeof n === 'number') { for (i = 0; i < n && i < 100000; i++) t.push(0); } else if (n) { var s = n.length === undefined ? [] : n; for (i = 0; i < s.length; i++) t.push(coupe(s[i])); }
     t.byteLength = t.length; t.subarray = t.slice; t.set = function (src, d) { for (var k = 0; k < src.length; k++) this[k + (d || 0)] = coupe(src[k]); }; return t; };
@@ -168,9 +170,41 @@ var Float32Array = __typee(function (v) { return +v; }), Float64Array = Float32A
 var Reflect = { get: function (o, k) { return o[k]; }, set: function (o, k, v) { o[k] = v; return true; }, has: function (o, k) { return k in o; },
   apply: function (f, t, a) { return f.apply(t, a); }, ownKeys: function (o) { return Object.keys(o); } };
 Object.getOwnPropertyNames = function (o) { return Object.keys(o); };
-Object.getOwnPropertyDescriptor = function (o, k) { if (o === null || o === undefined || !(k in o)) return undefined; return { value: o[k], writable: true, enumerable: true, configurable: true }; };
 var escape = function (s) { return encodeURIComponent(s); }, unescape = function (s) { return decodeURIComponent(s); };
 // ce que la bibliothèque standard offre en plus
+Object.prototype.propertyIsEnumerable = function (k) { return Object.prototype.hasOwnProperty.call(this, k); };
+Object.prototype.isPrototypeOf = function (o) { while (o) { o = Object.getPrototypeOf(o); if (o === this) return true; } return false; };
+Object.prototype.toLocaleString = function () { return this.toString(); };
+Object.defineProperty(Object.prototype, '__proto__', { get: function () { return Object.getPrototypeOf(this); }, set: function (p) { Object.setPrototypeOf(this, p); } });
+Object.prototype.__defineGetter__ = function (k, f) { Object.defineProperty(this, k, { get: f }); };
+Object.prototype.__defineSetter__ = function (k, f) { Object.defineProperty(this, k, { set: f }); };
+Function.prototype.toString = function () { return 'function ' + (this.name || '') + '() { [native code] }'; };
+var WeakRef = function (o) { this.deref = function () { return o; }; };
+var FinalizationRegistry = function () { this.register = __rien; this.unregister = __rien; };
+var SharedArrayBuffer, ArrayBuffer = function (n) { var t = []; for (var i = 0; i < n && i < 100000; i++) t.push(0); t.byteLength = t.length; return t; };
+ArrayBuffer.isView = function () { return false; };
+var DataView = function (b) { this.buffer = b; this.getUint8 = function (i) { return b[i] || 0; }; this.setUint8 = function (i, v) { b[i] = v & 255; }; };
+var BigInt = function (v) { return Math.trunc(Number(v)); };
+var crypto = { getRandomValues: function (t) { for (var i = 0; i < t.length; i++) t[i] = Math.floor(Math.random() * 4294967296); return t; },
+  randomUUID: function () { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return Math.floor(Math.random() * 16).toString(16); }); } };
+var reportError = function (e) { console.log('Uncaught : ' + e); };
+Object.prototype.constructor = Object; Array.prototype.constructor = Array; String.prototype.constructor = String;
+Number.prototype.constructor = Number; Function.prototype.constructor = Function; Date.prototype.constructor = Date;
+Promise.prototype.constructor = Promise; Map.prototype.constructor = Map; Set.prototype.constructor = Set; RegExp.prototype.constructor = RegExp;
+(function (P) {
+  function refaire(d, a, m, j, h, mi, s, ms) { d._t = Date.UTC(a, m, j, h - 1, mi, s, ms); return d._t; }
+  P.setFullYear = P.setUTCFullYear = function (a, m, j) { return refaire(this, a, m === undefined ? this.getMonth() : m, j === undefined ? this.getDate() : j, this.getHours(), this.getMinutes(), this.getSeconds(), this.getMilliseconds()); };
+  P.setMonth = P.setUTCMonth = function (m, j) { return refaire(this, this.getFullYear(), m, j === undefined ? this.getDate() : j, this.getHours(), this.getMinutes(), this.getSeconds(), this.getMilliseconds()); };
+  P.setDate = P.setUTCDate = function (j) { return refaire(this, this.getFullYear(), this.getMonth(), j, this.getHours(), this.getMinutes(), this.getSeconds(), this.getMilliseconds()); };
+  P.setHours = P.setUTCHours = function (h, mi, s, ms) { return refaire(this, this.getFullYear(), this.getMonth(), this.getDate(), h, mi === undefined ? this.getMinutes() : mi, s === undefined ? this.getSeconds() : s, ms === undefined ? this.getMilliseconds() : ms); };
+  P.setMinutes = P.setUTCMinutes = function (mi, s, ms) { return this.setHours(this.getHours(), mi, s, ms); };
+  P.setSeconds = P.setUTCSeconds = function (s, ms) { return this.setHours(this.getHours(), this.getMinutes(), s, ms); };
+  P.setMilliseconds = function (ms) { return this.setHours(this.getHours(), this.getMinutes(), this.getSeconds(), ms); };
+  var jours = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], mois = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  P.toUTCString = P.toGMTString = function () { var z = function (n) { return n < 10 ? '0' + n : '' + n; }; return jours[this.getUTCDay()] + ', ' + z(this.getUTCDate()) + ' ' + mois[this.getUTCMonth()] + ' ' + this.getUTCFullYear() + ' ' + z(this.getUTCHours()) + ':' + z(this.getUTCMinutes()) + ':' + z(this.getUTCSeconds()) + ' GMT'; };
+  P.toDateString = function () { return jours[this.getDay()] + ' ' + mois[this.getMonth()] + ' ' + this.getDate() + ' ' + this.getFullYear(); };
+  P.toTimeString = function () { return this.toLocaleTimeString() + ' GMT+0100'; };
+})(Date.prototype);
 Array.prototype.toString = function () { return this.join(); };
 Error.prototype.toString = function () { var n = this.name === undefined ? 'Error' : '' + this.name, m = this.message === undefined ? '' : '' + this.message; return !m ? n : !n ? m : n + ': ' + m; };
 Object.prototype.toString = (function (classe) { return function () { return classe(this); }; })(Object.prototype.__classe);

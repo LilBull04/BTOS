@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><title>jQuery</title></head><body>
+<div id="zone"><p class="m">un</p><p class="m">deux</p></div><ul></ul>
+<script src="jquery"></script>
+<script>
+function v(n, a, b) { var x = JSON.stringify(a), y = JSON.stringify(b); console.log((x === y ? "ok " : "ECHEC ") + n + (x === y ? "" : " " + x + " au lieu de " + y)); }
+v("selection", [$("#zone p.m").length, $("p").first().text(), $("#zone > p:last").text(), $("p:eq(1)").text()], [2, "un", "deux", "deux"]);
+$("ul").append("<li>a</li>", $("<li>", { text: "b", "class": "z" }));
+v("ajout", [$("li").length, $("li.z").text(), $("ul").html()], [2, "b", '<li>a</li><li class="z">b</li>']);
+$("#zone").addClass("vu").css("color", "red").attr("data-n", 3);
+v("attributs", [$("#zone").hasClass("vu"), $("#zone").attr("class"), $("#zone").data("n"), $("#zone")[0].style.color], [true, "vu", 3, "red"]);
+var t = []; $.each([1, 2], function (i, x) { t.push(x * 10); }); v("utilitaires", [t, $.map([1, 2], function (x) { return x + 1; }), $.trim(" a "), $.extend({}, { a: 1 }, { b: 2 }), $.isArray([])], [[10, 20], [2, 3], "a", { a: 1, b: 2 }, true]);
+var clics = 0; $(document).on("click", "li.z", function () { clics++; }); $("li.z").trigger("click"); v("evenements", clics, 1);
+$("p.m").hide(); v("cacher", $("p.m")[0].style.display, "none");
+$(function () { $("body").append("<p id='pret'>jQuery prêt</p>"); });
+$(window).on("load", function () { v("pret", $("#pret").text(), "jQuery prêt"); });
+var d = $.Deferred(); d.then(function (x) { v("differe", x, 7); }); d.resolve(7);
+</script></body></html>

@@ -27,3 +27,10 @@ void  js_free(js_t *j);
 bool  js_run(js_t *j, const char *src, int len, char *result, int rmax, char *err, int emax);
 int   js_steps(js_t *j);
 void  js_set_limit(js_t *j, int steps);     /* nombre maximal d'étapes par exécution */
+size_t js_memoire(js_t *j);                 /* octets de l'arène utilisés */
+
+/* DOM d'une page web (kernel/dom.js) : charger le HTML avant les scripts, puis récupérer la page modifiée */
+bool  js_dom_charger(js_t *j, const char *html, int len, const char *url);
+void  js_dom_script(js_t *j, int n);                        /* avant le n-ième <script> de la page */
+void  js_dom_ecrit(js_t *j, const char *html, int len);     /* document.write du script courant */
+char *js_dom_fin(js_t *j, int *len);                        /* à libérer avec kfree ; NULL si rien n'a changé */
