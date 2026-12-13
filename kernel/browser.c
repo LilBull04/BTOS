@@ -1186,7 +1186,10 @@ static js_t *vivant;
 static browser_t *vivant_b;
 static struct page_ctx *vivant_pc;
 static bool vivant_neuf;                  /* le prochain set_html est celui de cette page : ne pas la jeter */
+static bool vivant_occupe, vivant_a_jeter;
 static void vivant_liberer(void) {
+    if (vivant_occupe) { vivant_a_jeter = true; return; }
+    vivant_a_jeter = false;
     if (vivant) js_free(vivant);
     if (vivant_pc) vider_contexte(vivant_pc);
     vivant = 0; vivant_b = 0; vivant_pc = 0; vivant_neuf = false;
@@ -1247,8 +1250,41 @@ typedef struct {
     char *out; int olen, ocap;         /* sortie de document.write du script courant */
     mutation_t mut[32]; int nmut;
     char title[128]; bool title_set;
+    char base[512]; int requetes;           /* adresse de la page, et lectures déjà faites par ses scripts */
 } page_ctx_t;
 static void vider_contexte(struct page_ctx *p) { page_ctx_t *c = (page_ctx_t *)p; if (c->out) kfree(c->out); kfree(c); }
+
+/* les deux derniers morceaux du nom : « api.exemple.fr » et « www.exemple.fr » sont le même site */
+static const char *domaine(const char *h) {
+    const char *fin = h + strlen(h), *p = fin;
+    int points = 0;
+    while (p > h) { if (p[-1] == '.' && ++points == 2) break; p--; }
+    if (fin - p <= 7 && points == 2) { p--; while (p > h && p[-1] != '.') p--; }   /* « bbc.co.uk » */
+    return p;
+}
+/* fetch() et XMLHttpRequest des pages : même site seulement, jamais de https vers http, une trentaine au plus */
+static char *pg_requete(void *ud, const char *url, int *len, int *status, char *type, int tmax) {
+    page_ctx_t *pc = ud;
+    char host[256], path[400], host0[256], path0[400];
+    int port, port0;
+    bool https, https0;
+    if (++pc->requetes > 30) return 0;
+    if (!url_split(url, host, &port, path, &https) || !url_split(pc->base, host0, &port0, path0, &https0)) return 0;
+    if (stricmp(domaine(host), domaine(host0)) || (https0 && !https)) return 0;
+    http_resp_t r;
+    if (!http_get(host, port, path, https, &r)) return 0;
+    if (r.len > 1500000) { kfree(r.body); return 0; }
+    char *c = kmalloc(r.len + 1);
+    if (!c) { kfree(r.body); return 0; }
+    memcpy(c, r.body, r.len);
+    c[r.len] = 0;
+    *len = r.len;
+    *status = r.status;
+    strncpy(type, r.ctype, tmax - 1);
+    type[tmax - 1] = 0;
+    kfree(r.body);
+    return c;
+}
 
 static void pc_append(page_ctx_t *p, const char *s, int n) {
     if (p->olen + n + 1 > p->ocap) {
@@ -1331,8 +1367,9 @@ static void page_actualiser(browser_t *b);
 static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int len, int *outlen) {
     page_ctx_t *pc = kcalloc(sizeof *pc);
     pc->src = html; pc->len = len;
+    strncpy(pc->base, b->url, sizeof pc->base - 1);
     js_host_t h; memset(&h, 0, sizeof h);
-    h.ud = pc; h.print = pg_print; h.write = pg_write; h.alert = pg_alert; h.get_html = pg_get; h.set_html = pg_set;
+    h.ud = pc; h.print = pg_print; h.write = pg_write; h.alert = pg_alert; h.get_html = pg_get; h.set_html = pg_set; h.requete = pg_requete;
     h.title = b->title;
     js_t *js = 0;
     int ok = 0, bad = 0, scripts = 0, ext = 0, scripts_vus = 0;
@@ -2740,9 +2777,12 @@ void page_clic(browser_t *b, rect_t plein, int x, int y) {
             for (; *p >= '0' && *p <= '9'; p++) n = n * 10 + *p - '0';
             strncpy(suite, *p == ' ' ? p + 1 : "", sizeof suite - 1); suite[sizeof suite - 1] = 0;
             cible = suite;                        /* l'action habituelle, si la page ne la refuse pas */
-            if (vivant && vivant_b == b && !b->loading) {
+            if (vivant && vivant_b == b && !b->loading && !vivant_occupe && !vivant_a_jeter) {
                 dom_appel_t a = { vivant, 0, n, 0, false, 0, 0 };
+                vivant_occupe = true;
                 kjs_sur_pile(sp_clic, &a);
+                vivant_occupe = false;
+                if (vivant_a_jeter) { vivant_liberer(); return; }      /* l'onglet a été fermé ou a changé de page */
                 int quoi = a.n;
                 const char *ailleurs = js_dom_adresse(vivant);
                 char u[512];

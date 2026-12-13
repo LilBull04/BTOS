@@ -342,6 +342,23 @@ static val n_chercher(js_t *j, val self, val *a, int n, jobj *fn) {
     return objv(liste);
 }
 
+/* __requete(adresse) : [code, texte, type] ou null */
+static val n_requete(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    if (!j->host.requete || !n) return NUL;
+    jstr *u = to_str(j, a[0]);
+    int len = 0, status = 0;
+    char type[80] = "";
+    char *corps = j->host.requete(j->host.ud, u->d, &len, &status, type, sizeof type);
+    if (!corps) return NUL;
+    jobj *r = mkarr(j);
+    arr_push(j, r, num(status));
+    arr_push(j, r, strv(mkstr(j, corps, len)));
+    arr_push(j, r, strv(cstr(j, type)));
+    kfree(corps);
+    return objv(r);
+}
+
 /* ---- interface avec le navigateur ---- */
 size_t js_memoire(js_t *j) { return j->used; }
 
@@ -353,6 +370,7 @@ bool js_dom_charger(js_t *j, const char *html, int len, const char *url) {
     defg(j, "__serialiser", n_serialiser);
     defg(j, "__chercher", n_chercher);
     defg(j, "__texte", n_texte);
+    defg(j, "__requete", n_requete);
     char err[160];
     if (!js_run(j, DOM_JS, sizeof DOM_JS - 1, 0, 0, err, sizeof err)) {
 #ifdef JS_TEST

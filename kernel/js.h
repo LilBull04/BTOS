@@ -18,6 +18,8 @@ typedef struct {
     void (*set_html)(void *ud, const char *id, const char *html, bool text);
     const char *title;
     void (*set_title)(void *ud, const char *t);
+    /* lecture d'une adresse (fetch, XMLHttpRequest) : corps à libérer avec kfree, ou NULL si refusée */
+    char *(*requete)(void *ud, const char *url, int *len, int *status, char *type, int tmax);
 } js_host_t;
 
 js_t *js_new(size_t arena, const js_host_t *host);

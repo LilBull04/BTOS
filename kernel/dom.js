@@ -443,6 +443,53 @@ function __cliquer(el) {
   if (ok && el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) { el.checked = el.type === 'radio' || !el.checked; var c = new Event('change', { bubbles: true }); c.target = el; __distribuer.call(el, c); }
   return ok;
 }
+// lire des données après le chargement : même site que la page, en lecture seule
+function __reponse(url, r) {
+  return { ok: r[0] >= 200 && r[0] < 300, status: r[0], statusText: r[0] === 200 ? 'OK' : '' + r[0], url: url, redirected: false, type: 'basic',
+    headers: { get: function (n) { return ('' + n).toLowerCase() === 'content-type' ? r[2] : null; }, has: function (n) { return ('' + n).toLowerCase() === 'content-type'; }, forEach: function (f) { f(r[2], 'content-type'); } },
+    text: function () { return Promise.resolve(r[1]); },
+    json: function () { return new Promise(function (ok, ko) { try { ok(JSON.parse(r[1])); } catch (e) { ko(e); } }); },
+    clone: function () { return __reponse(url, r); },
+    arrayBuffer: function () { return Promise.resolve(new TextEncoder().encode(r[1])); },
+    blob: function () { return Promise.resolve({ size: r[1].length, type: r[2], text: function () { return Promise.resolve(r[1]); } }); } };
+}
+var fetch = function (quoi, options) {
+  return new Promise(function (ok, ko) {
+    var methode = ((options && options.method) || (quoi && quoi.method) || 'GET').toUpperCase();
+    if (methode !== 'GET') { ko(new TypeError('Failed to fetch : BTNav n\'envoie pas de données (' + methode + ')')); return; }
+    var url; try { url = new URL(quoi && quoi.url !== undefined ? quoi.url : '' + quoi, location.href).href; } catch (e) { ko(e); return; }
+    setTimeout(function () { var r = __requete(url); if (r) ok(__reponse(url, r)); else ko(new TypeError('Failed to fetch')); }, 0);
+  });
+};
+var XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.responseText = ''; this.response = ''; this.responseType = ''; this.__e = {}; };
+XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2; XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
+(function (P) {
+  P.open = function (m, u, a) { this.__m = ('' + m).toUpperCase(); this.__u = u; this.__a = a !== false; this.readyState = 1; };
+  P.setRequestHeader = P.overrideMimeType = P.abort = __rien;
+  P.addEventListener = function (t, f) { (this.__e[t] || (this.__e[t] = [])).push(f); };
+  P.removeEventListener = function (t, f) { var l = this.__e[t]; if (l) { var i = l.indexOf(f); if (i >= 0) l.splice(i, 1); } };
+  P.getResponseHeader = function (n) { return ('' + n).toLowerCase() === 'content-type' && this.__type !== undefined ? this.__type : null; };
+  P.getAllResponseHeaders = function () { return this.__type ? 'content-type: ' + this.__type + '\r\n' : ''; };
+  function annoncer(x, t) {
+    var ev = new Event(t); ev.target = ev.currentTarget = x;
+    var l = (x.__e[t] || []).slice(); if (typeof x['on' + t] === 'function') l.unshift(x['on' + t]);
+    l.forEach(function (f) { try { f.call(x, ev); } catch (e) { console.log('Uncaught : ' + e); } });
+  }
+  P.send = function () {
+    var x = this;
+    function faire() {
+      var r = null;
+      if (x.__m === 'GET') { try { r = __requete(new URL(x.__u, location.href).href); } catch (e) {} }
+      x.readyState = 4;
+      if (r) {
+        x.status = r[0]; x.statusText = r[0] === 200 ? 'OK' : '' + r[0]; x.__type = r[2]; x.responseText = r[1];
+        if (x.responseType === 'json') { try { x.response = JSON.parse(r[1]); } catch (e) { x.response = null; } } else x.response = r[1];
+      } else x.status = 0;
+      annoncer(x, 'readystatechange'); annoncer(x, r ? 'load' : 'error'); annoncer(x, 'loadend');
+    }
+    if (this.__a) setTimeout(faire, 0); else faire();
+  };
+})(XMLHttpRequest.prototype);
 // installe l'arbre lu dans le document : il faut toujours un <html>, un <head> et un <body>
 function __installer(f, adresse) {
   var racine = null, i, l = f.childNodes;
