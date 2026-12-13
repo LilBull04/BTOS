@@ -190,7 +190,11 @@ static void dom_analyser(js_t *j, const char *h, int len, jobj *racine, jobj *sc
     }
 }
 
-typedef struct { js_t *j; char *b; int len, cap; } dom_texte_t;
+typedef struct { js_t *j; char *b; int len, cap; bool clics; } dom_texte_t;
+static bool dom_ecoute_clic(js_t *j, jobj *n) {
+    val e = dom_champ(j, n, "__ev");
+    return e.t == T_OBJ && (own(e.o, cstr(j, "click")) || own(e.o, cstr(j, "mousedown")) || own(e.o, cstr(j, "pointerdown")));
+}
 static void dom_ajoute(dom_texte_t *t, const char *s, int n) { if (t->len < 3000000) app(&t->b, &t->len, &t->cap, s, n); }
 static void dom_echappe(dom_texte_t *t, jstr *s, bool attribut) {
     int d = 0;
@@ -234,6 +238,17 @@ static void dom_ecrire(dom_texte_t *t, jobj *n, bool dedans, bool affichage, boo
             dom_echappe(t, a.o->props[i].v.s, true);
             dom_ajoute(t, "\"", 1);
         }
+        /* un élément qui réagit au clic est numéroté : le navigateur en fera une zone cliquable */
+        if (t->clics && j->dom_clics->len < 1500) {
+            bool cliquable = dom_ecoute_clic(j, n) || (a.t == T_OBJ && own(a.o, cstr(j, "onclick"))) || dom_champ(j, n, "onclick").t == T_OBJ ||
+                             (j->dom_delegue && (!strcmp(nom, "a") || !strcmp(nom, "button")));
+            if (cliquable && strcmp(nom, "body") && strcmp(nom, "html")) {
+                char x[32];
+                int l = snprintf(x, sizeof x, " data-btclic=\"%d\"", j->dom_clics->len);
+                dom_ajoute(t, x, l);
+                arr_push(j, j->dom_clics, objv(n));
+            }
+        }
         dom_ajoute(t, ">", 1);
         if (dom_est(nom, DOM_VIDES)) return;
     }
@@ -264,7 +279,7 @@ static void dom_recolter(dom_texte_t *t, jobj *n, int prof) {
 static val n_texte(js_t *j, val self, val *a, int n, jobj *fn) {
     (void)self; (void)fn;
     if (ARG(0).t != T_OBJ) return strv(cstr(j, ""));
-    dom_texte_t t = { j, kmalloc(256), 0, 256 };
+    dom_texte_t t = { j, kmalloc(256), 0, 256, false };
     t.b[0] = 0;
     dom_recolter(&t, a[0].o, 0);
     val r = strv(mkstr(j, t.b, t.len));
@@ -281,7 +296,7 @@ static val n_analyser(js_t *j, val self, val *a, int n, jobj *fn) {
 static val n_serialiser(js_t *j, val self, val *a, int n, jobj *fn) {
     (void)self; (void)fn;
     if (ARG(0).t != T_OBJ) return strv(cstr(j, ""));
-    dom_texte_t t = { j, kmalloc(1024), 0, 1024 };
+    dom_texte_t t = { j, kmalloc(1024), 0, 1024, false };
     t.b[0] = 0;
     dom_ecrire(&t, a[0].o, truthy(ARG(1)), false, false, 0);
     val r = strv(mkstr(j, t.b, t.len));
@@ -348,6 +363,8 @@ bool js_dom_charger(js_t *j, const char *html, int len, const char *url) {
     j->jmp_ok = true;
     if (__builtin_setjmp(j->jmp)) { j->jmp_ok = false; j->catch_jmp = 0; return false; }
     j->catch_jmp = 0;
+    strncpy(j->dom_url, url ? url : "", sizeof j->dom_url - 1);
+    j->dom_clics = mkarr(j);
     jobj *fragment = dom_element(j, dom_proto(j, "Element"), "fragment");
     j->dom_scripts = mkarr(j);
     j->dom_noeuds = 0;
@@ -383,20 +400,69 @@ void js_dom_ecrit(js_t *j, const char *html, int len) {
     appel_protege_args(j, f, &a, 1);
     j->jmp_ok = false;
 }
-/* fin du chargement : événements, minuteries, puis le HTML si la page visible a changé (sinon NULL) */
-char *js_dom_fin(js_t *j, int *len) {
-    char err[200];
-    j->differer = false;
-    js_run(j, "__fin();", 8, 0, 0, err, sizeof err);
-    val sale = dom_global(j, "__sale"), d = dom_global(j, "document");
-    if (!truthy(sale) || d.t != T_OBJ) return 0;
+static void dom_preparer_clics(js_t *j) {
+    val d = dom_global(j, "document"), w = dom_global(j, "window");
+    j->dom_clics->len = 0;
+    j->dom_delegue = w.t == T_OBJ && dom_ecoute_clic(j, w.o);
+    if (d.t != T_OBJ) return;
+    jobj *cibles[3] = { d.o, 0, 0 };
+    val b = get(j, d, cstr(j, "body")), r = get(j, d, cstr(j, "documentElement"));
+    if (b.t == T_OBJ) cibles[1] = b.o;
+    if (r.t == T_OBJ) cibles[2] = r.o;
+    for (int i = 0; i < 3; i++) if (cibles[i] && dom_ecoute_clic(j, cibles[i])) j->dom_delegue = true;
+}
+char *js_dom_html(js_t *j, int *len) {
+    val d = dom_global(j, "document");
+    if (d.t != T_OBJ) return 0;
     j->jmp_ok = true;
     if (__builtin_setjmp(j->jmp)) { j->jmp_ok = false; return 0; }
-    dom_texte_t t = { j, kmalloc(4096), 0, 4096 };
+    j->catch_jmp = 0;
+    dom_preparer_clics(j);
+    dom_texte_t t = { j, kmalloc(4096), 0, 4096, true };
     t.b[0] = 0;
     val racine = get(j, d, cstr(j, "documentElement"));
     if (racine.t == T_OBJ) dom_ecrire(&t, racine.o, false, true, false, 0);
     j->jmp_ok = false;
     *len = t.len;
     return t.b;
+}
+/* fin du chargement : événements, minuteries, puis le HTML si la page a changé ou réagit au clic (sinon NULL) */
+char *js_dom_fin(js_t *j, int *len) {
+    char err[200];
+    j->differer = false;
+    js_run(j, "__fin();", 8, 0, 0, err, sizeof err);
+    int n = 0;
+    char *h = js_dom_html(j, &n);
+    if (!h) return 0;
+    if (!truthy(dom_global(j, "__sale")) && !j->dom_clics->len) { kfree(h); return 0; }
+    *len = n;
+    return h;
+}
+int js_dom_cliquables(js_t *j) { return j->dom_clics ? j->dom_clics->len : 0; }
+int js_dom_clic(js_t *j, int n) {
+    if (!j->dom_clics || n < 0 || n >= j->dom_clics->len) return 0;
+    val f = dom_global(j, "__cliquer"), el = j->dom_clics->items[n];
+    j->jmp_ok = true;
+    if (__builtin_setjmp(j->jmp)) { j->jmp_ok = false; j->catch_jmp = 0; return 0; }
+    j->catch_jmp = 0; j->steps = 0; j->depth = 0; j->coro = 0;
+    var_t *sale = lookup(j->global, cstr(j, "__sale"));
+    if (sale) sale->v = boolv(0);
+    bool refuse = false;
+    if (appelable(f)) {
+        void *jb[5], **avant = j->catch_jmp;
+        j->catch_jmp = jb;
+        if (__builtin_setjmp(jb) == 0) refuse = !truthy(call(j, f, UNDEF, &el, 1));
+        j->catch_jmp = avant;
+    }
+    j->horloge = 0;
+    boucle_evenements(j);
+    j->jmp_ok = false;
+    return (refuse ? 1 : 0) | (truthy(dom_global(j, "__sale")) ? 2 : 0);
+}
+const char *js_dom_adresse(js_t *j) {
+    val l = dom_global(j, "location");
+    if (l.t != T_OBJ) return 0;
+    prop_t *p = own(l.o, cstr(j, "href"));
+    if (!p || p->v.t != T_STR || !p->v.s->len || !strncmp(p->v.s->d, j->dom_url, sizeof j->dom_url - 1)) return 0;
+    return p->v.s->d;
 }

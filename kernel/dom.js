@@ -345,11 +345,14 @@ function __oublier(type, f) { var l = this.__ev && this.__ev[type]; if (l) { var
 function __appeler(cible, ev) {
   var l = cible.__ev && cible.__ev[ev.type], h = cible['on' + ev.type];
   ev.currentTarget = cible;
+  if (h === undefined && cible.__a && cible.__a['on' + ev.type] !== undefined) {
+    try { h = cible['on' + ev.type] = new Function('event', cible.__a['on' + ev.type]); } catch (x) { h = cible['on' + ev.type] = null; }
+  }
   if (typeof h === 'function') l = (l || []).concat([h]);
   if (!l) return;
   l = l.slice();
   for (var i = 0; i < l.length; i++) {
-    try { if (typeof l[i] === 'function') l[i].call(cible, ev); else if (l[i].handleEvent) l[i].handleEvent(ev); }
+    try { if (typeof l[i] === 'function') { if (l[i].call(cible, ev) === false && l[i] === h) ev.preventDefault(); } else if (l[i].handleEvent) l[i].handleEvent(ev); }
     catch (x) { console.log('Uncaught (' + ev.type + ') : ' + x); }
   }
 }
@@ -427,6 +430,19 @@ var HTMLDivElement = HTMLElement, HTMLAnchorElement = HTMLElement, HTMLInputElem
 Node.ELEMENT_NODE = 1; Node.TEXT_NODE = 3; Node.DOCUMENT_NODE = 9; Node.DOCUMENT_FRAGMENT_NODE = 11;
 var Image = function () { return document.createElement('img'); };
 
+// un clic de l'utilisateur : faux si la page a refusé l'action par défaut (suivre le lien)
+function __cliquer(el) {
+  var adresse = location.href, ok = true;
+  ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (t) {
+    var ev = new Event(t, { bubbles: true, cancelable: true });
+    ev.button = 0; ev.buttons = 1; ev.clientX = ev.pageX = ev.clientY = ev.pageY = 0; ev.target = el;
+    __distribuer.call(el, ev);
+    if (!ev.__stop) __appeler(window, ev);
+    if (t === 'click' && ev.defaultPrevented) ok = false;
+  });
+  if (ok && el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) { el.checked = el.type === 'radio' || !el.checked; var c = new Event('change', { bubbles: true }); c.target = el; __distribuer.call(el, c); }
+  return ok;
+}
 // installe l'arbre lu dans le document : il faut toujours un <html>, un <head> et un <body>
 function __installer(f, adresse) {
   var racine = null, i, l = f.childNodes;
@@ -449,6 +465,7 @@ function __installer(f, adresse) {
   try {
     var u = new URL(adresse);
     ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (k) { location[k] = u[k]; });
+    location.assign = location.replace = function (x) { location.href = new URL(x, location.href).href; };
     document.URL = document.documentURI = u.href; document.domain = u.hostname;
   } catch (e) {}
   __sale = false;

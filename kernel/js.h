@@ -34,3 +34,8 @@ bool  js_dom_charger(js_t *j, const char *html, int len, const char *url);
 void  js_dom_script(js_t *j, int n);                        /* avant le n-ième <script> de la page */
 void  js_dom_ecrit(js_t *j, const char *html, int len);     /* document.write du script courant */
 char *js_dom_fin(js_t *j, int *len);                        /* à libérer avec kfree ; NULL si rien n'a changé */
+/* la page reste vivante : les éléments cliquables portent data-btclic="n" dans le HTML rendu */
+int   js_dom_cliquables(js_t *j);                           /* combien d'éléments réagissent au clic */
+int   js_dom_clic(js_t *j, int n);                          /* 1 : action par défaut refusée ; 2 : page modifiée */
+char *js_dom_html(js_t *j, int *len);                       /* la page telle qu'elle est maintenant */
+const char *js_dom_adresse(js_t *j);                        /* nouvelle adresse demandée par un script, ou NULL */

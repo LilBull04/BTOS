@@ -800,6 +800,9 @@ static void layout(browser_t *b, int width) {
                 css_compute(sheet, L.nodes, L.depth, sty, L.st, L.right - L.left - L.indent, L.vw, &st);
             } else st = *L.st;
             if (is(name, "noscript") && !b->montrer_noscript) st.hide = true;
+            /* polices d'icônes : leur « texte » est le nom du dessin (« chevron_right »), qu'on ne sait pas dessiner */
+            if ((is(name, "i") || is(name, "span")) && (strstr(cls, "material-icons") || strstr(cls, "material-symbols") ||
+                strstr(cls, "ui-icons") || strstr(cls, "google-symbols"))) st.hide = true;
             bool root_el = is(name, "html") || is(name, "body");
             if (!root_el && (st.hide || st.invisible || has_flag(tag, tlen, "hidden"))) {      /* élément masqué */
                 if (!vd) { const char *q2 = skip_elem(p, end, name); if (q2) p = q2; }
@@ -1000,6 +1003,23 @@ static void layout(browser_t *b, int width) {
                 if ((st.bg >> 24) >= 128) L.cur_bg = st.bg;
             }
             if (st.color_set) L.link_css = true;
+            char clic[12];
+            if (attr(tag, tlen, "data-btclic", clic, sizeof clic) && b->nlinks < 4000) {     /* la page écoute ce clic */
+                char cible[520], href[480] = "";
+                if (is(name, "a")) attr(tag, tlen, "href", href, sizeof href);
+                else if (is(name, "button") && L.form >= 0) {
+                    char ty[12] = "";
+                    attr(tag, tlen, "type", ty, sizeof ty);
+                    if (!is(ty, "button") && !is(ty, "reset")) snprintf(href, sizeof href, "btos:envoyer:%d", L.form);
+                }
+                snprintf(cible, sizeof cible, "btclic:%s %s", clic, href);
+                if (is(name, "a") && b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
+                L.link = lien_ajouter(b, cible);
+                L.link_css = st.color_set || !is(name, "a");
+                L.no_ul = st.no_underline || !is(name, "a");
+                if (is(name, "button") && !(st.bg >> 24)) { L.inline_bg = RGB(228, 231, 240); L.inline_rad = 8; }
+                continue;
+            }
             if (is(name, "a")) {
                 /* deux liens qui se suivent : les sites les séparent avec du CSS, on met un espace */
                 if (b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
@@ -1159,7 +1179,20 @@ static char *js_banner(const char *host, const char *html, int len, int *outlen)
 }
 
 static void yt_free(browser_t *b);
+struct page_ctx;
+static void vider_contexte(struct page_ctx *p);
+/* La dernière page à scripts reste « vivante » : ses boutons et menus réagissent. Une seule à la fois. */
+static js_t *vivant;
+static browser_t *vivant_b;
+static struct page_ctx *vivant_pc;
+static bool vivant_neuf;                  /* le prochain set_html est celui de cette page : ne pas la jeter */
+static void vivant_liberer(void) {
+    if (vivant) js_free(vivant);
+    if (vivant_pc) vider_contexte(vivant_pc);
+    vivant = 0; vivant_b = 0; vivant_pc = 0; vivant_neuf = false;
+}
 static void set_html(browser_t *b, const char *html, int len) {
+    if (b == vivant_b) { if (vivant_neuf) vivant_neuf = false; else vivant_liberer(); }
     yt_free(b);
     css_free(b->css); b->css = 0; b->css_files = 0; b->page_bg = 0;
     if (b->vid) { video_close(b->vid); b->vid = 0; b->vsrc[0] = 0; }   /* nouvelle page : on arrête la vidéo */
@@ -1175,7 +1208,11 @@ static void set_html(browser_t *b, const char *html, int len) {
     for (int i = 0; i + 7 < len; i++)
         if (!strnicmp(b->html + i, "<title>", 7)) {
             int j = i + 7, n = 0;
-            while (j < len && b->html[j] != '<' && n < 100) { char c = b->html[j++]; b->title[n++] = (c == '\n' || c == '\t') ? ' ' : c; }
+            while (j < len && b->html[j] != '<' && n < 124) { char c = b->html[j++]; b->title[n++] = (c == '\n' || c == '\t') ? ' ' : c; }
+            if (j < len && (b->html[j] & 0xC0) == 0x80) {          /* coupé au milieu d'une lettre accentuée */
+                while (n && (b->title[n - 1] & 0xC0) == 0x80) n--;
+                if (n) n--;
+            }
             b->title[n] = 0;
             break;
         }
@@ -1211,6 +1248,7 @@ typedef struct {
     mutation_t mut[32]; int nmut;
     char title[128]; bool title_set;
 } page_ctx_t;
+static void vider_contexte(struct page_ctx *p) { page_ctx_t *c = (page_ctx_t *)p; if (c->out) kfree(c->out); kfree(c); }
 
 static void pc_append(page_ctx_t *p, const char *s, int n) {
     if (p->olen + n + 1 > p->ocap) {
@@ -1280,6 +1318,15 @@ static void pg_set(void *ud, const char *id, const char *html, bool text) {
     }
 }
 
+
+typedef struct { js_t *js; const char *s; int len; const char *url; bool ok; char *r; int n; } dom_appel_t;
+static void sp_charger(void *p) { dom_appel_t *a = p; a->ok = js_dom_charger(a->js, a->s, a->len, a->url); }
+static void sp_ecrit(void *p) { dom_appel_t *a = p; js_dom_ecrit(a->js, a->s, a->len); }
+static void sp_fin(void *p) { dom_appel_t *a = p; a->r = js_dom_fin(a->js, &a->n); }
+static void sp_clic(void *p) { dom_appel_t *a = p; a->n = js_dom_clic(a->js, a->len); }
+static void sp_html(void *p) { dom_appel_t *a = p; a->r = js_dom_html(a->js, &a->n); }
+static void page_actualiser(browser_t *b);
+
 /* Exécute les scripts de la page dans l'ordre et renvoie le HTML transformé (ou NULL si aucun script). */
 static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int len, int *outlen) {
     page_ctx_t *pc = kcalloc(sizeof *pc);
@@ -1312,7 +1359,9 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         if (!js) {
             js = js_new(96u << 20, &h); if (!js) js = js_new(32u << 20, &h); if (!js) break;
             js_set_limit(js, 20000000);
-            dom = js_dom_charger(js, html, len, b->url);
+            dom_appel_t a = { js, html, len, b->url, false, 0, 0 };
+            kjs_sur_pile(sp_charger, &a);
+            dom = a.ok;
         }
         const char *code = html + te + 1; int clen = ce - te - 1;
         uint8_t *dl = 0;
@@ -1338,7 +1387,7 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         if (dl) kfree(dl);
         if (!wm_alive(w)) break;
         if (dom) {                                        /* le DOM reçoit ce que le script a écrit */
-            if (pc->olen) js_dom_ecrit(js, pc->out, pc->olen);
+            if (pc->olen) { dom_appel_t a = { js, pc->out, pc->olen, 0, false, 0, 0 }; kjs_sur_pile(sp_ecrit, &a); }
             i = end - 1;
             continue;
         }
@@ -1349,11 +1398,10 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         i = end - 1;
     }
     if (dom) {
-        int n = 0;
-        char *neuf = wm_alive(w) ? js_dom_fin(js, &n) : 0;
-        js_free(js);
-        if (pc->out) kfree(pc->out);
-        kfree(pc);
+        dom_appel_t a = { js, 0, 0, 0, false, 0, 0 };
+        if (wm_alive(w)) kjs_sur_pile(sp_fin, &a);
+        char *neuf = a.r;
+        int n = a.n;
         if (res) kfree(res);
         if (bad) snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d/%d scripts exécutés (%s)", ok, ok + bad, first_err);
         else snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d script%s exécuté%s", ok, ok > 1 ? "s" : "", ok > 1 ? "s" : "");
@@ -1364,6 +1412,9 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
             if (apres < avant / 3) { kfree(neuf); neuf = 0; }
         }
         if (neuf) *outlen = n;
+        vivant_liberer();
+        if (neuf && js_dom_cliquables(js)) { vivant = js; vivant_b = b; vivant_pc = (struct page_ctx *)pc; vivant_neuf = true; pc->src = 0; pc->len = 0; }
+        else { js_free(js); if (pc->out) kfree(pc->out); kfree(pc); }
         return neuf;
     }
     if (js) js_free(js);
@@ -2411,6 +2462,7 @@ static void naviguer_un(browser_t *b, const char *input, bool push) {
 }
 
 static void liberer(browser_t *b) {
+    if (b == vivant_b) vivant_liberer();
     for (int i = 0; i < MAX_PAGES; i++) if (pages[i] == b) pages[i] = 0;
     if (b->vid) video_close(b->vid);
     yt_free(b);
@@ -2465,6 +2517,22 @@ static void navigate(browser_t *b, const char *input, bool push) {
 }
 
 /* ================================================================ interface « page » (utilisée par btnav.c) */
+/* le script a changé la page : on remet le nouveau HTML sans recharger les images ni remonter en haut */
+static void page_actualiser(browser_t *b) {
+    dom_appel_t a = { vivant, 0, 0, 0, false, 0, 0 };
+    kjs_sur_pile(sp_html, &a);
+    if (!a.r) return;
+    if (b->html) kfree(b->html);
+    b->html = kmalloc(a.n + 1);
+    memcpy(b->html, a.r, a.n);
+    b->html[a.n] = 0;
+    b->html_len = a.n;
+    kfree(a.r);
+    b->laid_w = 0;
+    b->hover_link = -1;
+    wm_dirty();
+}
+
 static bool in_r(rect_t r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 
 static bool nuit;                       /* la page en cours de dessin est en mode sombre */
@@ -2664,14 +2732,34 @@ void page_clic(browser_t *b, rect_t plein, int x, int y) {
     }
     int l = link_at(b, pr, x, y);
     if (l >= 0 && l < b->nlinks) {
-        if (starts(b->links[l], "btos:envoyer:")) {
+        const char *cible = b->links[l];
+        char suite[520];
+        if (starts(cible, "btclic:")) {
             int n = 0;
-            for (const char *p = b->links[l] + 13; *p >= '0' && *p <= '9'; p++) n = n * 10 + *p - '0';
+            const char *p = cible + 7;
+            for (; *p >= '0' && *p <= '9'; p++) n = n * 10 + *p - '0';
+            strncpy(suite, *p == ' ' ? p + 1 : "", sizeof suite - 1); suite[sizeof suite - 1] = 0;
+            cible = suite;                        /* l'action habituelle, si la page ne la refuse pas */
+            if (vivant && vivant_b == b && !b->loading) {
+                dom_appel_t a = { vivant, 0, n, 0, false, 0, 0 };
+                kjs_sur_pile(sp_clic, &a);
+                int quoi = a.n;
+                const char *ailleurs = js_dom_adresse(vivant);
+                char u[512];
+                if (ailleurs && url_resolve(b->url, ailleurs, u, sizeof u)) { navigate(b, u, true); return; }
+                if (quoi & 2) page_actualiser(b);
+                if (quoi & 1) { wm_dirty(); return; }
+            }
+        }
+        if (starts(cible, "btos:envoyer:")) {
+            int n = 0;
+            for (const char *p = cible + 13; *p >= '0' && *p <= '9'; p++) n = n * 10 + *p - '0';
             envoyer(b, n);
             return;
         }
+        if (!*cible || *cible == '#' || starts(cible, "javascript:")) { wm_dirty(); return; }
         char u[512];
-        if (url_resolve(b->url, b->links[l], u, sizeof u)) navigate(b, u, true);
+        if (url_resolve(b->url, cible, u, sizeof u)) navigate(b, u, true);
     }
 }
 
@@ -2749,7 +2837,13 @@ void page_hote(const char *url, char *out, int max) {
 
 void page_statut(browser_t *b, char *out, int max) {
     char u[512];
-    if (b->hover_link >= 0 && b->hover_link < b->nlinks && url_resolve(b->url, b->links[b->hover_link], u, sizeof u))
+    const char *cible = b->hover_link >= 0 && b->hover_link < b->nlinks ? b->links[b->hover_link] : 0;
+    if (cible && starts(cible, "btclic:")) {                 /* zone qui réagit par script : on montre où elle mène */
+        while (*cible && *cible != ' ') cible++;
+        cible = *cible && cible[1] && cible[1] != '#' && !starts(cible + 1, "javascript:") ? cible + 1 : 0;
+        if (!cible) { snprintf(out, max, "%s", b->status); return; }
+    }
+    if (cible && url_resolve(b->url, cible, u, sizeof u))
         snprintf(out, max, "%s", starts(u, "btos:envoyer:") ? "Envoyer le formulaire" : u);
     else snprintf(out, max, "%s", b->status);
 }

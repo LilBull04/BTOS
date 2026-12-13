@@ -60,6 +60,8 @@ struct js {
     double horloge; int no_minuterie, no_symbole;
     bool differer;                          /* page web : les minuteries attendent la fin des scripts */
     jobj *dom_scripts; int dom_noeuds;
+    jobj *dom_clics; bool dom_delegue;      /* éléments cliquables ; un écouteur général est posé */
+    char dom_url[512];
     jstr *noms[2048];                       /* noms déjà rencontrés : un seul exemplaire de chacun */
     jobj *obj_proto, *arr_proto, *fun_proto, *str_proto, *num_proto;
     int steps, depth, max_steps;
