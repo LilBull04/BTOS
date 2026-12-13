@@ -7,3 +7,6 @@ for t in base avance; do
   node $t.js > /tmp/node.txt 2>&1
   if diff -q /tmp/btos.txt /tmp/node.txt > /dev/null; then echo "$t : identique à Node.js"; else echo "$t : DIFFÉRENCES"; diff /tmp/btos.txt /tmp/node.txt; fi
 done
+# L'examen et les suspensions n'ont pas besoin de Node.js.
+python3 examen.py /tmp/btos-js
+/tmp/btos-js suspensions.js | grep -E "ECHEC|ERREUR" || echo "suspensions : tout va bien"

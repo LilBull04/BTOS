@@ -1,5 +1,5 @@
 /* BTOS — expressions régulières à la manière de JavaScript, écrites de zéro.
- * Gère : . [..] [^..] \d \w \s \b, ^ $, ( ) (?: ) (?= ) (?! ), |, * + ? {n,m} (et leurs formes paresseuses),
+ * Gère : \p{L}, (?<nom>), (?<=), (?<!), . [..] [^..] \d \w \s \b, ^ $, ( ) (?: ) (?= ) (?! ), |, * + ? {n,m} (et leurs formes paresseuses),
  * les renvois \1, les options i et m. Pas de récursion profonde : les retours en arrière ont leur propre pile,
  * et le nombre d'essais est borné, pour qu'un motif pathologique ne fige jamais la machine. */
 #pragma once
@@ -21,3 +21,4 @@ const regex_t *re_compiler(const char *motif, int len, int options);
 /* cherche à partir de l'octet `depuis` (`colle` : seulement là) ; caps[2*g] et caps[2*g+1] en octets, -1 si absent */
 bool re_chercher(const regex_t *r, const char *s, int n, int depuis, bool colle, int *caps);
 int  re_groupes(const regex_t *r);           /* nombre de parenthèses capturantes, motif entier compris */
+bool re_nom(const regex_t *r, int g, const char **nom, int *len);   /* nom du groupe (?<nom>...), s'il en a un */

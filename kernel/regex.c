@@ -3,7 +3,7 @@
 #include "regex.h"
 
 enum { OP_CAR, OP_TOUT, OP_CLASSE, OP_FOURCHE, OP_SAUT, OP_NOTE, OP_DEBUT, OP_FIN, OP_MOT, OP_PASMOT,
-       OP_RENVOI, OP_AVANT, OP_PASAVANT, OP_AVANCE, OP_GAGNE };
+       OP_RENVOI, OP_AVANT, OP_PASAVANT, OP_ARRIERE, OP_PASARRIERE, OP_ICI, OP_AVANCE, OP_GAGNE };
 typedef struct { uint8_t op; int x, y; } inst_t;       /* sauts relatifs, pour pouvoir déplacer des morceaux */
 typedef struct { uint32_t a, b; } plage_t;
 
@@ -18,6 +18,7 @@ struct regex {
     struct { int debut, fin; bool sauf; } classes[MAX_CLASSES]; int nc;
     int groupes, marques, options;
     char motif[256]; int lm; bool bon; uint32_t age;
+    struct { char t[24]; int l; } noms[RE_GROUPES];
 };
 
 typedef struct { regex_t *r; const char *p, *f; bool erreur; int prof; } comp_t;
@@ -99,6 +100,23 @@ static int nouvelle_classe(comp_t *c, bool sauf, int debut) {
     return c->r->nc++;
 }
 
+/* \p{...} : les lettres et les chiffres des écritures courantes (approximation suffisante pour les pages) */
+static void propriete(comp_t *c) {
+    char n = 0;
+    if (c->p < c->f && *c->p == '{') {
+        c->p++;
+        if (c->p < c->f) n = *c->p;
+        while (c->p < c->f && *c->p != '}') c->p++;
+        if (c->p < c->f) c->p++;
+    } else if (c->p < c->f) n = *c->p++;
+    if (n == 'N') plage(c, '0', '9');
+    else if (n == 'P') { plage(c, 33, 47); plage(c, 58, 64); plage(c, 91, 96); plage(c, 123, 126); plage(c, 0x2010, 0x205E); }
+    else {
+        plage(c, 'A', 'Z'); plage(c, 'a', 'z'); plage(c, 0xC0, 0xD6); plage(c, 0xD8, 0xF6); plage(c, 0xF8, 0x2AF);
+        plage(c, 0x370, 0x3FF); plage(c, 0x400, 0x52F); plage(c, 0x5D0, 0x5EA); plage(c, 0x620, 0x64A); plage(c, 0x3040, 0x30FF); plage(c, 0x4E00, 0x9FFF); plage(c, 0xAC00, 0xD7A3);
+    }
+}
+
 static void classe(comp_t *c) {                                  /* après « [ » */
     bool sauf = c->p < c->f && *c->p == '^';
     if (sauf) c->p++;
@@ -108,6 +126,7 @@ static void classe(comp_t *c) {                                  /* après « [ 
         if (*c->p == '\\') {
             c->p++;
             if (c->p < c->f && raccourci(c, *c->p)) { c->p++; continue; }
+            if (c->p + 1 < c->f && *c->p == 'p' && c->p[1] == '{') { c->p++; propriete(c); continue; }
             if (c->p < c->f && (*c->p == 'D' || *c->p == 'W' || *c->p == 'S')) {
                 /* complément dans une classe : on ajoute les trous entre les plages */
                 int l = *c->p++ | 32, d = c->r->np;
@@ -148,24 +167,36 @@ static void atome(comp_t *c) {
     if (k == '[') { c->p++; classe(c); return; }
     if (k == '(') {
         c->p++;
-        int genre = 0, groupe = -1;                     /* 0 : capture, 1 : simple, 2 : (?=, 3 : (?! */
+        int genre = 0, groupe = -1;                     /* 0 : capture, 1 : simple, 2 : (?=, 3 : (?!, 4 : (?<=, 5 : (?<! */
+        const char *nom = 0; int lnom = 0;
         if (c->p + 1 < c->f && *c->p == '?') {
             if (c->p[1] == ':') genre = 1;
             else if (c->p[1] == '=') genre = 2;
             else if (c->p[1] == '!') genre = 3;
-            else if (c->p[1] == '<' && c->p + 2 < c->f && c->p[2] != '=' && c->p[2] != '!') {   /* groupe nommé */
+            else if (c->p[1] == '<' && c->p + 2 < c->f && (c->p[2] == '=' || c->p[2] == '!')) genre = c->p[2] == '=' ? 4 : 5;
+            else if (c->p[1] == '<') {                                                            /* groupe nommé */
+                nom = c->p + 2;
                 while (c->p < c->f && *c->p != '>') c->p++;
+                lnom = c->p - nom;
                 genre = -1;
             } else { c->erreur = true; return; }
-            c->p += genre < 0 ? 1 : 2;
+            c->p += genre < 0 ? 1 : genre >= 4 ? 3 : 2;
             if (genre < 0) genre = 0;
         }
         if (++c->prof > 16) { c->erreur = true; return; }
-        if (genre == 0 && c->r->groupes < RE_GROUPES) groupe = c->r->groupes++;
+        if (genre == 0 && c->r->groupes < RE_GROUPES) {
+            groupe = c->r->groupes++;
+            c->r->noms[groupe].l = 0;
+            if (nom && lnom > 0 && lnom < (int)sizeof c->r->noms[0].t) { memcpy(c->r->noms[groupe].t, nom, lnom); c->r->noms[groupe].l = lnom; }
+        }
         if (groupe >= 0) emettre(c, OP_NOTE, groupe * 2, 0);
-        int av = genre >= 2 ? emettre(c, genre == 2 ? OP_AVANT : OP_PASAVANT, 0, 0) : -1;
+        static const uint8_t ops[] = { 0, 0, OP_AVANT, OP_PASAVANT, OP_ARRIERE, OP_PASARRIERE };
+        int av = genre >= 2 ? emettre(c, ops[genre], 0, 0) : -1;
         alternatives(c);
-        if (av >= 0) { emettre(c, OP_GAGNE, 0, 0); c->r->code[av].x = c->r->n - av; }
+        if (av >= 0) {
+            if (genre >= 4) emettre(c, OP_ICI, 0, 0);
+            emettre(c, OP_GAGNE, 0, 0); c->r->code[av].x = c->r->n - av;
+        }
         if (c->p >= c->f || *c->p != ')') { c->erreur = true; return; }
         c->p++;
         c->prof--;
@@ -177,6 +208,13 @@ static void atome(comp_t *c) {
         if (l == 'b' || l == 'B') { c->p += 2; emettre(c, l == 'b' ? OP_MOT : OP_PASMOT, 0, 0); return; }
         if (l >= '1' && l <= '9') { c->p += 2; emettre(c, OP_RENVOI, l - '0', 0); return; }
         int m = l | 32;
+        if (m == 'p' && c->p + 2 < c->f && c->p[2] == '{') {
+            c->p += 2;
+            int debut = c->r->np;
+            propriete(c);
+            emettre(c, OP_CLASSE, nouvelle_classe(c, l == 'P', debut), 0);
+            return;
+        }
         if (m == 'd' || m == 'w' || m == 's') {
             c->p += 2;
             int debut = c->r->np;
@@ -308,12 +346,17 @@ const regex_t *re_compiler(const char *motif, int len, int options) {
 }
 
 int re_groupes(const regex_t *r) { return r->groupes; }
+bool re_nom(const regex_t *r, int g, const char **nom, int *len) {
+    if (!r || g < 1 || g >= r->groupes || !r->noms[g].l) return false;
+    *nom = r->noms[g].t; *len = r->noms[g].l;
+    return true;
+}
 
 /* ================================================================ essai */
 #define PILE 40000
 typedef struct { int pc, pos, *case_, ancien; } retour_t;       /* case_ non nulle : valeur à remettre */
 static retour_t pile[PILE];
-typedef struct { const regex_t *r; const char *s; int n; int caps[RE_GROUPES * 2]; int marques[MAX_MARQUES]; long essais; int haut; } essai_t;
+typedef struct { const regex_t *r; const char *s; int n; int caps[RE_GROUPES * 2]; int marques[MAX_MARQUES]; long essais; int haut; int cible; } essai_t;
 
 static bool lettre_de_mot(essai_t *e, int pos) {
     if (pos < 0 || pos >= e->n) return false;
@@ -388,6 +431,19 @@ static int courir(essai_t *e, int pc, int pos, int prof) {
             bool trouve = prof < 8 && courir(e, pc + 1, pos, prof + 1) >= 0;
             if (trouve) e->haut = avant;                    /* on ne revient pas à l'intérieur */
             ok = trouve == (i->op == OP_AVANT);
+            pc += i->x;
+            break;
+        }
+        case OP_ICI: ok = pos == e->cible; pc++; break;
+        case OP_ARRIERE: case OP_PASARRIERE: {              /* (?<=...) : essayer de finir exactement ici */
+            int avant = e->haut, cible = e->cible;
+            bool trouve = false;
+            e->cible = pos;
+            for (int d = pos; d >= 0 && d >= pos - 200 && !trouve && prof < 8 && e->essais >= 0; d--)
+                trouve = courir(e, pc + 1, d, prof + 1) >= 0;
+            e->cible = cible;
+            if (trouve) e->haut = avant;
+            ok = trouve == (i->op == OP_ARRIERE);
             pc += i->x;
             break;
         }

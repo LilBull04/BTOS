@@ -3,6 +3,7 @@
  * 4. interpréteur         5. bibliothèque standard (Math, String, Array, JSON, console, document…) */
 #include "js.h"
 #include "regex.h"
+#include "coro.h"
 
 #ifdef JS_TEST
 #include <string.h>
@@ -25,7 +26,7 @@ typedef struct { uint8_t t; union { int b; double n; jstr *s; jobj *o; }; } val;
 
 struct jstr { int len; char d[]; };
 typedef struct { jstr *k; val v; } prop_t;
-enum { O_OBJ, O_ARR, O_FUNC, O_NATIVE };
+enum { O_OBJ, O_ARR, O_FUNC, O_NATIVE, O_ACC, O_PROXY };     /* O_ACC : couple getter / setter */
 typedef val (*native_fn)(js_t *, val self, val *a, int n, jobj *fn);
 struct jobj {
     uint8_t kind;
@@ -47,6 +48,13 @@ struct js {
     env *global;
     jobj *window;                           /* ses propriétés sont les variables globales */
     jobj *re_proto;                         /* prototype des expressions régulières */
+    jobj *gen_proto;                        /* prototype des générateurs */
+    const regex_t *re_courant;              /* dernière expression compilée (pour les noms de groupes) */
+    struct coro *coro;                      /* fonction suspendable en cours d'exécution */
+    void *piles;                            /* piles de fonctions terminées, à réutiliser */
+    jstr *label;                            /* étiquette visée par « break nom » ou « continue nom » */
+    jobj *micro; int micro_tete;            /* suites de promesses à exécuter */
+    double horloge; int no_minuterie, no_symbole;
     jstr *noms[2048];                       /* noms déjà rencontrés : un seul exemplaire de chacun */
     jobj *obj_proto, *arr_proto, *fun_proto, *str_proto, *num_proto;
     int steps, depth, max_steps;
@@ -118,6 +126,17 @@ static void setprop(js_t *j, jobj *o, jstr *k, val v) {
     o->props[o->np].k = k; o->props[o->np].v = v; o->np++;
 }
 static void setc(js_t *j, jobj *o, const char *k, val v) { setprop(j, o, cstr(j, k), v); }
+/* ajoute un getter ou un setter (l'autre moitié, déjà là, est gardée) */
+static void definir_acces(js_t *j, jobj *o, jstr *k, val getter, val setter) {
+    prop_t *p = own(o, k);
+    jobj *a = p && p->v.t == T_OBJ && p->v.o->kind == O_ACC ? p->v.o : 0;
+    if (!a) {
+        a = alloc(j, sizeof *a); a->kind = O_ACC; a->data[0] = UNDEF; a->data[1] = UNDEF;
+        setprop(j, o, k, objv(a));
+    }
+    if (getter.t != T_UNDEF) a->data[0] = getter;
+    if (setter.t != T_UNDEF) a->data[1] = setter;
+}
 
 static jobj *mknative(js_t *j, native_fn f) { jobj *o = mkobj(j, j->fun_proto); o->kind = O_NATIVE; o->native = f; return o; }
 static void defn(js_t *j, jobj *o, const char *name, native_fn f) { setc(j, o, name, objv(mknative(j, f))); }
@@ -282,6 +301,23 @@ static const char *puncts[] = {
     "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
     "<<", ">>", "**", 0 };
 
+static jstr *nom_decode(js_t *j, const char *s, int len) {
+    int k = 0;
+    while (k < len && s[k] != '\\') k++;
+    if (k == len) return nom_partage(j, s, len);
+    char t[256]; int n = 0;
+    for (int i = 0; i < len && n < 248; ) {
+        if (s[i] != '\\') { t[n++] = s[i++]; continue; }
+        i += 2;
+        int v = 0, max = 4;
+        if (i < len && s[i] == '{') { i++; max = 6; }
+        for (int q = 0; q < max && i < len && hexv(s[i]) >= 0; q++) v = v * 16 + hexv(s[i++]);
+        if (i < len && s[i] == '}') i++;
+        put_utf8(t, &n, v > 0 && v <= 0x10FFFF ? v : '?');
+    }
+    return nom_partage(j, t, n);
+}
+
 static void next(js_t *j, lex_t *L) {
     L->nl = false;
     for (;;) {                                               /* espaces et commentaires */
@@ -341,7 +377,7 @@ static void next(js_t *j, lex_t *L) {
             else break;
         }
         L->pos = p; L->kind = K_ID; L->end = p;
-        L->str = L->muet ? 0 : nom_partage(j, L->src + L->start, p - L->start);
+        L->str = L->muet ? 0 : nom_decode(j, L->src + L->start, p - L->start);
         return;
     }
     if (c == '#' && L->pos + 1 < L->len && is_id0((uint8_t)L->src[L->pos + 1])) {   /* champ privé #x : nom ordinaire */
@@ -367,12 +403,12 @@ static bool is_k(lex_t *L, const char *k) { return L->kind == K_ID && (int)strle
 /* ================================================================ 3. analyse syntaxique */
 enum {
     N_NUM, N_STR, N_TPL, N_ID, N_THIS, N_ARR, N_OBJ, N_FUNC, N_CALL, N_NEW, N_MEMBER, N_UNARY, N_BIN, N_LOGIC,
-    N_ASSIGN, N_UPDATE, N_COND, N_SEQ, N_SPREAD, N_SUPER, N_REGEX,
+    N_ASSIGN, N_UPDATE, N_COND, N_SEQ, N_SPREAD, N_SUPER, N_YIELD, N_TAG, N_REGEX,
     S_VAR, S_EXPR, S_BLOCK, S_IF, S_WHILE, S_DO, S_FOR, S_FORIN, S_FOROF, S_RETURN, S_BREAK, S_CONTINUE, S_THROW,
-    S_TRY, S_FUNC, S_EMPTY, S_SWITCH, S_CLASS, N_CLASS,
+    S_TRY, S_FUNC, S_EMPTY, S_SWITCH, S_CLASS, N_CLASS, S_LABEL,
 };
 struct node {
-    uint8_t type, flags; int line;
+    uint8_t type; uint16_t flags; int line;
     char op[5];
     double num; jstr *str;
     node *a, *b, *c, *d;
@@ -388,6 +424,10 @@ struct node {
 #define F_CONST 32
 #define F_STATIC 64
 #define F_GETTER 128
+#define F_SETTER 256
+#define F_ASYNC 512
+#define F_GEN 1024
+#define F_NOMMEE 2048                             /* expression « function nom(){} » : le nom n'existe qu'à l'intérieur */
 
 typedef struct { js_t *j; lex_t L; int depth; } parser_t;
 
@@ -528,14 +568,14 @@ static node *obj_literal(parser_t *P) {
     while (!is_p(&P->L, "}")) {
         node *pr = mk(P, N_ASSIGN);                          /* a = clé, b = valeur */
         if (accept(P, "...")) { pr->type = N_SPREAD; pr->a = assign(P); push(P, o, pr); if (!accept(P, ",")) break; continue; }
-        bool getset = false;
-        if ((is_k(&P->L, "get") || is_k(&P->L, "set") || is_k(&P->L, "async")) ) {
+        int acces = 0, genre = 0;
+        if (is_k(&P->L, "get") || is_k(&P->L, "set") || is_k(&P->L, "async")) {
             lex_t save = P->L; adv(P);
-            if (P->L.kind == K_ID || P->L.kind == K_STR || is_p(&P->L, "[")) { getset = is_k(&save, "get"); if (is_k(&save, "set")) getset = false; }
-            else P->L = save;
-            if (P->L.start == save.start) getset = false;
-            else if (is_k(&save, "set")) { /* setter : on l'ignore (méthode ordinaire) */ }
+            if (P->L.kind == K_ID || P->L.kind == K_STR || P->L.kind == K_NUM || is_p(&P->L, "[") || is_p(&P->L, "*")) {
+                if (is_k(&save, "get")) acces = F_GETTER; else if (is_k(&save, "set")) acces = F_SETTER; else genre |= F_ASYNC;
+            } else P->L = save;
         }
+        if (accept(P, "*")) genre |= F_GEN;
         node *key = mk(P, N_STR);
         if (accept(P, "[")) { key = expr(P); expect(P, "]"); pr->flags |= F_COMPUTED; }
         else if (P->L.kind == K_STR || P->L.kind == K_ID) { key->str = P->L.str; adv(P); }
@@ -543,7 +583,7 @@ static node *obj_literal(parser_t *P) {
         else syntax(P->j, &P->L, "clé d'objet attendue");
         pr->a = key;
         if (accept(P, ":")) pr->b = assign(P);
-        else if (is_p(&P->L, "(")) { node *f = mk(P, N_FUNC); f->str = key->str; params(P, f); f->a = block_body(P); pr->b = f; if (getset) { pr->flags |= F_GETTER; f->flags |= F_GETTER; } }
+        else if (is_p(&P->L, "(")) { node *f = mk(P, N_FUNC); f->str = key->str; f->flags |= genre; params(P, f); f->a = block_body(P); pr->b = f; pr->flags |= acces; }
         else { node *id = mk(P, N_ID); id->str = key->str; pr->b = id; if (accept(P, "=")) assign(P); }
         push(P, o, pr);
         if (!accept(P, ",")) break;
@@ -601,17 +641,19 @@ static node *primary(parser_t *P) {
     }
     if (L->kind == K_ID) {
         if (is_k(L, "function") || (is_k(L, "async") && 0)) {
-            adv(P); accept(P, "*");
+            adv(P);
+            bool gen = accept(P, "*");
             n = mk(P, N_FUNC);
-            if (L->kind == K_ID) n->str = ident(P);
+            if (gen) n->flags |= F_GEN;
+            if (L->kind == K_ID) { n->str = ident(P); n->flags |= F_NOMMEE; }
             params(P, n); n->a = block_body(P);
             return n;
         }
         if (is_k(L, "async")) {
             lex_t save = *L; adv(P);
-            if (is_k(L, "function") && !L->nl) return primary(P);
-            if (L->kind == K_ID && !L->nl) { n = mk(P, N_FUNC); node *p = mk(P, N_ID); p->str = ident(P); push(P, n, p); return arrow(P, n); }
-            if (is_p(L, "(") && arrow_ahead(P)) { n = mk(P, N_FUNC); params(P, n); return arrow(P, n); }
+            if (is_k(L, "function") && !L->nl) { n = primary(P); n->flags |= F_ASYNC; return n; }
+            if (L->kind == K_ID && !L->nl) { n = mk(P, N_FUNC); n->flags |= F_ASYNC; node *p = mk(P, N_ID); p->str = ident(P); push(P, n, p); return arrow(P, n); }
+            if (is_p(L, "(") && arrow_ahead(P)) { n = mk(P, N_FUNC); n->flags |= F_ASYNC; params(P, n); return arrow(P, n); }
             *L = save;
         }
         if (is_k(L, "class")) return class_def(P);
@@ -670,7 +712,7 @@ static node *postfix_chain(parser_t *P, node *n) {
             }
             expect(P, ")"); n = c;
         } else if (L->kind == K_TPL) {                           /* gabarit étiqueté : appel simplifié */
-            node *c = mk(P, N_CALL); c->a = n; push(P, c, template_lit(P)); n = c;
+            node *c = mk(P, N_TAG); c->a = n; c->b = template_lit(P); n = c;
         } else break;
     }
     if ((is_p(L, "++") || is_p(L, "--")) && !L->nl) {
@@ -726,7 +768,13 @@ static node *binary(parser_t *P, int minp) {
 
 static node *assign(parser_t *P) {
     lex_t *L = &P->L;
-    if (is_k(L, "yield")) { adv(P); if (is_p(L, ")") || is_p(L, "]") || is_p(L, "}") || is_p(L, ",") || is_p(L, ";") || L->nl) return mk(P, N_THIS); return assign(P); }
+    if (is_k(L, "yield")) {
+        adv(P);
+        node *y = mk(P, N_YIELD);
+        if (!L->nl && accept(P, "*")) y->flags |= F_PREFIX;
+        if (!(is_p(L, ")") || is_p(L, "]") || is_p(L, "}") || is_p(L, ",") || is_p(L, ";") || is_p(L, ":") || L->kind == K_EOF || (L->nl && !(y->flags & F_PREFIX)))) y->a = assign(P);
+        return y;
+    }
     node *l = binary(P, 0);
     if (is_p(L, "?")) {
         adv(P);
@@ -848,17 +896,18 @@ static node *class_def(parser_t *P) {
         if (accept(P, ";")) continue;
         node *m = mk(P, N_ASSIGN);
         if (is_k(&P->L, "static")) { lex_t s = P->L; adv(P); if (is_p(&P->L, "(") || is_p(&P->L, "=")) P->L = s; else m->flags |= F_STATIC; }
+        int genre = 0;
         if (is_k(&P->L, "get") || is_k(&P->L, "set") || is_k(&P->L, "async")) {
-            lex_t s = P->L; bool g = is_k(&P->L, "get"); adv(P);
-            if (is_p(&P->L, "(") || is_p(&P->L, "=")) P->L = s; else if (g) m->flags |= F_GETTER;
+            lex_t s = P->L; bool g = is_k(&P->L, "get"), a = is_k(&P->L, "async"); adv(P);
+            if (is_p(&P->L, "(") || is_p(&P->L, "=")) P->L = s; else if (a) genre |= F_ASYNC; else m->flags |= g ? F_GETTER : F_SETTER;
         }
-        accept(P, "*");
+        if (accept(P, "*")) genre |= F_GEN;
         node *key = mk(P, N_STR);
         if (accept(P, "[")) { key = expr(P); expect(P, "]"); m->flags |= F_COMPUTED; }
         else if (P->L.kind == K_ID || P->L.kind == K_STR) { key->str = P->L.str; adv(P); }
         else syntax(P->j, &P->L, "membre de classe attendu");
         m->a = key;
-        if (is_p(&P->L, "(")) { node *f = mk(P, N_FUNC); f->str = key->str; params(P, f); f->a = block_body(P); m->b = f; }
+        if (is_p(&P->L, "(")) { node *f = mk(P, N_FUNC); f->str = key->str; f->flags |= genre; params(P, f); f->a = block_body(P); m->b = f; }
         else { m->type = S_VAR; if (accept(P, "=")) m->b = assign(P); semi(P); }   /* champ */
         push(P, c, m);
     }
@@ -878,12 +927,14 @@ static node *statement(parser_t *P) {
             if (L->kind == K_ID || is_p(L, "{") || is_p(L, "[")) { bool v = is_k(&save, "var"); n = var_decl(P, k); if (v) n->flags |= F_VAR; semi(P); return n; }
             *L = save;
         }
-        if (is_k(L, "function") || (is_k(L, "async") && !L->nl)) {
+        if (is_k(L, "function") || is_k(L, "async")) {
             lex_t save = *L;
-            if (is_k(L, "async")) { adv(P); if (!is_k(L, "function")) { *L = save; goto exprstmt; } }
-            adv(P); accept(P, "*");
+            bool as = false;
+            if (is_k(L, "async")) { adv(P); if (!is_k(L, "function") || L->nl) { *L = save; goto exprstmt; } as = true; }
+            adv(P);
+            bool gen = accept(P, "*");
             n = mk(P, S_FUNC);
-            node *f = mk(P, N_FUNC); f->str = ident(P); params(P, f); f->a = block_body(P);
+            node *f = mk(P, N_FUNC); f->str = ident(P); f->flags |= (as ? F_ASYNC : 0) | (gen ? F_GEN : 0); params(P, f); f->a = block_body(P);
             n->a = f; n->str = f->str;
             return n;
         }
@@ -929,7 +980,7 @@ static node *statement(parser_t *P) {
         }
         if (is_k(L, "break") || is_k(L, "continue")) {
             n = mk(P, is_k(L, "break") ? S_BREAK : S_CONTINUE); adv(P);
-            if (L->kind == K_ID && !L->nl) adv(P);              /* étiquette ignorée */
+            if (L->kind == K_ID && !L->nl) n->str = ident(P);
             semi(P); return n;
         }
         if (is_k(L, "throw")) { adv(P); n = mk(P, S_THROW); n->a = expr(P); semi(P); return n; }
@@ -956,7 +1007,19 @@ static node *statement(parser_t *P) {
             adv(P); return n;
         }
         /* étiquette « nom: » */
-        { lex_t save = *L; adv(P); if (is_p(L, ":")) { adv(P); return statement(P); } *L = save; }
+        {
+            lex_t save = *L;
+            jstr *etiquette = L->str;
+            adv(P);
+            if (is_p(L, ":")) {
+                adv(P);
+                n = mk(P, S_LABEL); n->str = etiquette; n->a = statement(P);
+                int t = n->a->type;
+                if (t == S_FOR || t == S_FORIN || t == S_FOROF || t == S_WHILE || t == S_DO) n->a->str = etiquette;
+                return n;
+            }
+            *L = save;
+        }
     }
 exprstmt:
     n = mk(P, S_EXPR); n->a = expr(P); semi(P);
@@ -974,9 +1037,30 @@ static val call(js_t *j, val f, val self, val *args, int argc);
 static jstr *to_str(js_t *j, val v);
 static val get(js_t *j, val o, jstr *k);
 static void throw_val(js_t *j, val v);
+#ifndef PILE_CORO
+#define PILE_CORO (160 * 1024)
+#endif
+typedef struct coro coro_t;
+struct coro {
+    void *sp, *retour; uint8_t *pile;
+    void **catch_jmp; int depth;
+    int etat;                                   /* 0 pas commencée, 1 suspendue, 2 en marche, 3 finie */
+    bool asynchrone, envoi_erreur, sortie_erreur;
+    val envoi, sortie, ok, ko;
+    node *corps; env *env;
+};
+static bool est_fonction(jobj *o) { return o->kind == O_FUNC || o->kind == O_NATIVE; }
+static bool appelable(val v) { return v.t == T_OBJ && est_fonction(v.o); }
+static val call(js_t *j, val f, val self, val *args, int argc);
+static val get(js_t *j, val o, jstr *k);
+static bool est_symbole(jstr *s) { return s->len >= 2 && s->d[0] == 1 && s->d[1] == '@'; }
+static jobj *keys_arr(js_t *j, val o, int mode);
 static var_t *lookup(env *e, jstr *k);
 static void declare(js_t *j, env *e, jstr *k, val v, bool konst);
 static val new_regex(js_t *j, jstr *source, jstr *options);
+static val evaluer_texte(js_t *j, jstr *src, env *e);
+static val g_eval(js_t *j, val self, val *a, int n, jobj *fn);
+static val g_Function(js_t *j, val self, val *a, int n, jobj *fn);
 static void bind_pattern(js_t *j, node *pt, env *e, val v, bool decl, bool konst);
 static void assign_to(js_t *j, node *t, env *e, val v);
 
@@ -985,8 +1069,11 @@ static void throw_err(js_t *j, const char *type, const char *msg) {
     var_t *ctor = j->global ? lookup(j->global, cstr(j, type)) : 0;
     if (ctor && ctor->v.t == T_OBJ) { prop_t *pp = own(ctor->v.o, cstr(j, "prototype")); if (pp && pp->v.t == T_OBJ) proto = pp->v.o; }
     jobj *o = mkobj(j, proto);
-    setc(j, o, "name", strv(cstr(j, type)));
     setc(j, o, "message", strv(cstr(j, msg)));
+    if (proto == j->obj_proto) setc(j, o, "name", strv(cstr(j, type)));
+    char pile[260];
+    snprintf(pile, sizeof pile, "%s: %s", type, msg);
+    setc(j, o, "stack", strv(cstr(j, pile)));
     throw_val(j, objv(o));
 }
 
@@ -1020,7 +1107,11 @@ static double to_num(js_t *j, val v) {
     case T_NUM: return v.n;
     case T_STR: return str_to_num(v.s->d, v.s->len, true);
     }
-    if (v.o->kind == O_ARR) { if (!v.o->len) return 0; if (v.o->len == 1) return to_num(j, v.o->items[0]); }
+    if (v.o->kind == O_ARR) { if (!v.o->len) return 0; if (v.o->len == 1) return to_num(j, v.o->items[0]); return 0.0 / 0.0; }
+    if (v.o->kind == O_OBJ) {
+        val vo = get(j, v, cstr(j, "valueOf"));
+        if (appelable(vo) && vo.o->kind == O_FUNC) { val r = call(j, vo, v, 0, 0); if (r.t != T_OBJ) return to_num(j, r); }
+    }
     return 0.0 / 0.0;
 }
 
@@ -1045,7 +1136,7 @@ static jstr *to_str(js_t *j, val v) {
     case T_STR: return v.s;
     }
     if (v.o->kind == O_ARR) return arr_join(j, v.o, cstr(j, ","));
-    if (v.o->kind != O_OBJ) return cstr(j, "function () { [code] }");
+    if (est_fonction(v.o)) return cstr(j, "function () { [code] }");
     val ts = get(j, v, cstr(j, "toString"));
     if (ts.t == T_OBJ && ts.o->kind != O_NATIVE) { val r = call(j, ts, v, 0, 0); if (r.t != T_OBJ) return to_str(j, r); }
     val m = get(j, v, cstr(j, "message"));
@@ -1089,6 +1180,10 @@ static val get(js_t *j, val o, jstr *k) {
     }
     if (o.t == T_STR) {
         int idx;
+        if (est_symbole(o.s) && streq(k, "description")) {
+            int f = 2; while (f < o.s->len && o.s->d[f] != 1) f++;
+            return strv(mkstr(j, o.s->d + 2, f - 2));
+        }
         if (streq(k, "length")) return num(ulen(o.s));
         if (index_of(k, &idx)) return idx < ulen(o.s) ? strv(usub(j, o.s, idx, idx + 1)) : UNDEF;
         p = j->str_proto;
@@ -1099,6 +1194,11 @@ static val get(js_t *j, val o, jstr *k) {
         return UNDEF;
     } else {
         p = o.o;
+        if (p->kind == O_PROXY) {
+            val cible = p->data[0], piege = get(j, p->data[1], cstr(j, "get"));
+            if (appelable(piege)) { val a[3] = { cible, strv(k), o }; return call(j, piege, p->data[1], a, 3); }
+            return get(j, cible, k);
+        }
         val ev; if (p->np && p->props[0].k->d[0] == 1 && el_get(j, o, k, &ev)) return ev;
         if (p->kind == O_ARR) {
             int idx;
@@ -1106,12 +1206,16 @@ static val get(js_t *j, val o, jstr *k) {
             if (index_of(k, &idx)) return idx < p->len ? p->items[idx] : UNDEF;
         }
         if ((p->kind == O_FUNC) && streq(k, "prototype")) return objv(fn_proto_obj(j, p));
+        if (p->kind == O_FUNC && streq(k, "length") && !own(p, k)) {
+            node *f = p->fn; int n = 0;
+            while (n < f->n && !(f->list[n]->flags & F_PREFIX) && !f->list[n]->a) n++;
+            return num(n);
+        }
     }
     for (int guard = 0; p && guard < 64; p = p->proto, guard++) {
         prop_t *pr = own(p, k);
         if (pr) {
-            if (pr->v.t == T_OBJ && pr->v.o->kind == O_FUNC && pr->v.o->fn && (pr->v.o->fn->flags & F_GETTER) && pr->v.o->bound_this.t == T_BOOL)
-                return call(j, pr->v, o, 0, 0);
+            if (pr->v.t == T_OBJ && pr->v.o->kind == O_ACC) return appelable(pr->v.o->data[0]) ? call(j, pr->v.o->data[0], o, 0, 0) : UNDEF;
             return pr->v;
         }
     }
@@ -1132,6 +1236,22 @@ static void put(js_t *j, val o, jstr *k, val v) {
         return;
     }
     if (a->np && a->props[0].k->d[0] == 1 && el_put(j, o, k, v)) return;
+    if (a->kind == O_PROXY) {
+        val cible = a->data[0], piege = get(j, a->data[1], cstr(j, "set"));
+        if (appelable(piege)) { val x[4] = { cible, strv(k), v, o }; call(j, piege, a->data[1], x, 4); }
+        else put(j, cible, k, v);
+        return;
+    }
+    if (a->kind != O_ARR) {                                  /* un setter, ici ou plus haut dans les prototypes ? */
+        prop_t *p = own(a, k);
+        int garde = 0;
+        for (jobj *q = a->proto; !p && q && garde < 64; q = q->proto, garde++) p = own(q, k);
+        if (p && p->v.t == T_OBJ && p->v.o->kind == O_ACC) {
+            val s = p->v.o->data[1];
+            if (appelable(s)) call(j, s, o, &v, 1);
+            return;
+        }
+    }
     if (a->kind == O_ARR) {
         if (streq(k, "length")) { int n = (int)to_num(j, v); if (n < 0) n = 0; while (a->len < n) arr_push(j, a, UNDEF); a->len = n; return; }
         if (index_of(k, &idx)) {
@@ -1176,7 +1296,7 @@ static val this_of(env *e) { for (; e; e = e->up) if (e->has_self) return e->sel
 static val make_func(js_t *j, node *f, env *e) {
     jobj *o = mkobj(j, j->fun_proto);
     o->kind = O_FUNC; o->fn = f; o->clo = e;
-    o->bound_this.t = (f->flags & F_GETTER) ? T_BOOL : T_UNDEF;
+    if (f->flags & F_NOMMEE) { o->clo = mkenv(j, e, false); declare(j, o->clo, f->str, objv(o), false); }
     if (f->str) setc(j, o, "name", strv(f->str));
     return objv(o);
 }
@@ -1185,9 +1305,124 @@ enum { C_NORMAL, C_RETURN, C_BREAK, C_CONTINUE };
 static int exec(js_t *j, node *n, env *e, val *ret);
 static void hoist(js_t *j, node *b, env *e);
 
+/* Une fonction « suspendable » a sa propre pile : yield et await la quittent au milieu, on y revient ensuite. */
+static js_t *coro_js;                           /* le moteur qui lance une fonction neuve */
+
+static val executer_corps(js_t *j, node *f, env *e) {
+    val r = UNDEF;
+    if (f->flags & F_EXPRBODY) return eval(j, f->a, e);
+    hoist(j, f->a, e);
+    return exec(j, f->a, e, &r) == C_RETURN ? r : UNDEF;
+}
+static void __attribute__((used)) coro_entree(void) {
+    js_t *volatile vj = coro_js;                 /* relus en mémoire : un saut ne garde pas les registres */
+    coro_t *volatile vc = vj->coro;
+    js_t *j = vj;
+    coro_t *c = vc;
+    void *jb[5];
+    j->catch_jmp = jb;
+    if (__builtin_setjmp(jb) == 0) { val r = executer_corps(j, c->corps, c->env); c->sortie = r; c->sortie_erreur = false; }
+    else { j = vj; c = vc; c->sortie = j->thrown; c->sortie_erreur = true; }
+    c = vc; c->etat = 3;
+    for (;;) js_bascule(&c->sp, c->retour);
+}
+static coro_t *coro_creer(js_t *j, node *f, env *e) {
+    coro_t *c = alloc(j, sizeof *c);
+    c->corps = f; c->env = e; c->depth = 1;
+    return c;
+}
+/* fait avancer la fonction jusqu'à son prochain arrêt (ou sa fin) */
+static void coro_reprendre(js_t *j, coro_t *c, val envoi, bool erreur) {
+    if (c->etat == 3) return;
+    if (c->etat == 2) throw_err(j, "TypeError", "ce générateur est déjà en cours d'exécution");
+    c->envoi = envoi; c->envoi_erreur = erreur;
+    coro_t *avant = j->coro;
+    void **cj = j->catch_jmp;
+    int d = j->depth;
+    if (c->etat == 0) {
+        if (j->piles) { c->pile = j->piles; j->piles = *(void **)c->pile; }
+        else c->pile = alloc(j, PILE_CORO);
+        c->sp = js_pile_neuve(c->pile, PILE_CORO, coro_entree);
+        coro_js = j;
+    } else j->catch_jmp = c->catch_jmp;
+    j->coro = c; c->etat = 2; j->depth = c->depth;
+    js_bascule(&c->retour, c->sp);
+    j->coro = avant; j->catch_jmp = cj; j->depth = d;
+    if (c->etat == 3 && c->pile) { *(void **)c->pile = j->piles; j->piles = c->pile; c->pile = 0; }
+}
+/* depuis l'intérieur : rend la main avec une valeur, et reçoit celle de la reprise */
+static val coro_ceder(js_t *j, val v) {
+    coro_t *c = j->coro;
+    c->sortie = v; c->sortie_erreur = false; c->etat = 1;
+    c->catch_jmp = j->catch_jmp; c->depth = j->depth;
+    js_bascule(&c->sp, c->retour);
+    if (c->envoi_erreur) throw_val(j, c->envoi);
+    return c->envoi;
+}
+
+static val resultat_iter(js_t *j, val v, bool fini) {
+    jobj *r = mkobj(j, j->obj_proto);
+    setc(j, r, "value", v); setc(j, r, "done", boolv(fini));
+    return objv(r);
+}
+static val gen_methode(js_t *j, val self, val *a, int n, jobj *fn) {
+    int op = (int)fn->data[0].n;
+    if (self.t != T_OBJ || self.o->proto != j->gen_proto) throw_err(j, "TypeError", "ce n'est pas un générateur");
+    coro_t *c = (coro_t *)self.o->clo;
+    val x = n ? a[0] : UNDEF;
+    if (op == 1) { c->etat = 3; return resultat_iter(j, x, true); }                       /* return */
+    if (op == 2 && (c->etat == 0 || c->etat == 3)) { c->etat = 3; throw_val(j, x); }        /* throw */
+    if (c->etat == 3) return resultat_iter(j, UNDEF, true);
+    coro_reprendre(j, c, x, op == 2);
+    if (c->etat != 3) return resultat_iter(j, c->sortie, false);
+    if (c->sortie_erreur) throw_val(j, c->sortie);
+    return resultat_iter(j, c->sortie, true);
+}
+
+static void async_avancer(js_t *j, coro_t *c, val envoi, bool erreur);
+static val async_reprise(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self;
+    async_avancer(j, (coro_t *)fn->clo, n ? a[0] : UNDEF, fn->data[0].n != 0);
+    return UNDEF;
+}
+/* reprend une fonction async ; à l'arrêt suivant, attend la promesse visée ; à la fin, tient la sienne */
+static void async_avancer(js_t *j, coro_t *c, val envoi, bool erreur) {
+    coro_reprendre(j, c, envoi, erreur);
+    if (c->etat == 3) {
+        val f = c->sortie_erreur ? c->ko : c->ok;
+        if (appelable(f)) call(j, f, UNDEF, &c->sortie, 1);
+        return;
+    }
+    val suite[2];
+    for (int i = 0; i < 2; i++) {
+        jobj *fo = mknative(j, async_reprise);
+        fo->clo = (env *)c; fo->data[0] = num(i);
+        suite[i] = objv(fo);
+    }
+    val alors = get(j, c->sortie, cstr(j, "then"));
+    if (appelable(alors)) call(j, alors, c->sortie, suite, 2);
+}
+
+/* « await v » */
+static val attendre(js_t *j, val v) {
+    if (v.t != T_OBJ) return v;
+    val alors = get(j, v, cstr(j, "then"));
+    if (!appelable(alors)) return v;
+    if (j->coro && j->coro->asynchrone) return coro_ceder(j, v);
+    prop_t *etat = own(v.o, cstr(j, "_e"));                  /* hors d'une fonction async : seulement si déjà tenue */
+    if (etat && etat->v.t == T_NUM && etat->v.n != 0) {
+        val r = get(j, v, cstr(j, "_v"));
+        if (etat->v.n == 2) throw_val(j, r);
+        return r;
+    }
+    return v;
+}
+
 static val call_func(js_t *j, jobj *fo, val self, val *args, int argc, jobj *newtarget) {
     node *f = fo->fn;
     if (++j->depth > 70) { j->depth = 0; throw_err(j, "RangeError", "trop d'appels imbriqués (récursion)"); }
+    char repere;
+    if (j->coro && (uintptr_t)&repere - (uintptr_t)j->coro->pile < 24 * 1024) throw_err(j, "RangeError", "trop d'appels imbriqués (pile)");
     env *e = mkenv(j, fo->clo, true);
     e->fnobj = fo;
     if (!(f->flags & F_ARROW)) { e->has_self = true; e->self = self; }
@@ -1212,8 +1447,20 @@ static val call_func(js_t *j, jobj *fo, val self, val *args, int argc, jobj *new
     }
     (void)newtarget;
     val r = UNDEF;
-    if (f->flags & F_EXPRBODY) r = eval(j, f->a, e);
-    else { hoist(j, f->a, e); int c = exec(j, f->a, e, &r); if (c != C_RETURN) r = UNDEF; }
+    if (f->flags & F_ASYNC) {                                 /* rend tout de suite une promesse */
+        coro_t *c = coro_creer(j, f, e);
+        c->asynchrone = true;
+        var_t *d = lookup(j->global, cstr(j, "__differee"));
+        if (d) {
+            val t = call(j, d->v, UNDEF, 0, 0);
+            if (t.t == T_OBJ && t.o->len == 3) { r = t.o->items[0]; c->ok = t.o->items[1]; c->ko = t.o->items[2]; }
+        }
+        async_avancer(j, c, UNDEF, false);
+    } else if (f->flags & F_GEN) {
+        jobj *g = mkobj(j, j->gen_proto);
+        g->clo = (env *)coro_creer(j, f, e);
+        r = objv(g);
+    } else r = executer_corps(j, f, e);
     j->depth--;
     return r;
 }
@@ -1251,7 +1498,14 @@ static val construct(js_t *j, val f, val *args, int argc) {
 }
 
 /* ---------------- opérateurs ---------------- */
-static val to_prim(js_t *j, val v) { return v.t == T_OBJ ? strv(to_str(j, v)) : v; }
+static val to_prim(js_t *j, val v) {
+    if (v.t != T_OBJ) return v;
+    if (v.o->kind == O_OBJ && !own(v.o, cstr(j, "_t"))) {           /* valueOf d'abord, sauf pour les dates */
+        val vo = get(j, v, cstr(j, "valueOf"));
+        if (appelable(vo) && vo.o->kind == O_FUNC) { val r = call(j, vo, v, 0, 0); if (r.t != T_OBJ) return r; }
+    }
+    return strv(to_str(j, v));
+}
 
 static bool strict_eq(val a, val b) {
     if (a.t != b.t) return false;
@@ -1311,6 +1565,11 @@ static val binop(js_t *j, const char *op, val a, val b) {
     if (!strcmp(op, "in")) {
         if (b.t != T_OBJ) throw_err(j, "TypeError", "« in » demande un objet");
         jstr *k = to_str(j, a);
+        if (b.o->kind == O_PROXY) {
+            val piege = get(j, b.o->data[1], cstr(j, "has"));
+            if (appelable(piege)) { val x[2] = { b.o->data[0], strv(k) }; return boolv(truthy(call(j, piege, b.o->data[1], x, 2))); }
+            return binop(j, op, a, b.o->data[0]);
+        }
         if (b.o->kind == O_ARR) { int idx; if (index_of(k, &idx)) return boolv(idx < b.o->len); if (streq(k, "length")) return boolv(true); }
         for (jobj *p = b.o; p; p = p->proto) if (own(p, k)) return boolv(true);
         return boolv(false);
@@ -1407,10 +1666,35 @@ static void bind_pattern(js_t *j, node *pt, env *e, val v, bool decl, bool konst
     throw_err(j, "SyntaxError", "motif de déstructuration invalide");
 }
 
+static bool iter_ouvrir(js_t *j, val src, val *it, val *suivant) {
+    if (src.t != T_OBJ) return false;
+    val f = get(j, src, cstr(j, "\001@@iterator"));
+    if (!appelable(f)) return false;
+    *it = call(j, f, src, 0, 0);
+    if (it->t != T_OBJ) return false;
+    *suivant = get(j, *it, cstr(j, "next"));
+    return appelable(*suivant);
+}
+static val iter_fin;                              /* la valeur rendue avec « done: true » */
+static bool iter_suivant(js_t *j, val it, val suivant, val *v) {
+    if (++j->steps > j->max_steps) { snprintf(j->err, sizeof j->err, "Script arrêté : trop long (boucle infinie ?)"); fatal(j, 0); }
+    val r = call(j, suivant, it, 0, 0);
+    if (r.t != T_OBJ) throw_err(j, "TypeError", "itérateur invalide");
+    if (truthy(get(j, r, cstr(j, "done")))) { iter_fin = get(j, r, cstr(j, "value")); return false; }
+    *v = get(j, r, cstr(j, "value"));
+    return true;
+}
+
 static void spread_into(js_t *j, jobj *dst, val src) {
     if (src.t == T_OBJ && src.o->kind == O_ARR) { for (int i = 0; i < src.o->len; i++) arr_push(j, dst, src.o->items[i]); return; }
     if (src.t == T_STR) { int n = ulen(src.s); for (int i = 0; i < n; i++) arr_push(j, dst, strv(usub(j, src.s, i, i + 1))); return; }
-    throw_err(j, "TypeError", "valeur non itérable");
+    val it, suivant;
+    if (!iter_ouvrir(j, src, &it, &suivant)) throw_err(j, "TypeError", "valeur non itérable");
+    val v;
+    for (int i = 0; iter_suivant(j, it, suivant, &v); i++) {
+        if (i >= 100000) throw_err(j, "RangeError", "itération sans fin");
+        arr_push(j, dst, v);
+    }
 }
 
 static int eval_args(js_t *j, node *call_node, env *e, val **out) {
@@ -1431,6 +1715,8 @@ static int eval_args(js_t *j, node *call_node, env *e, val **out) {
 static val make_class(js_t *j, node *c, env *e);
 
 static val eval(js_t *j, node *n, env *e) {
+    char repere;                                             /* une très longue expression ne doit pas crever la pile */
+    if (j->coro && (uintptr_t)&repere - (uintptr_t)j->coro->pile < 12 * 1024) throw_err(j, "RangeError", "expression trop profonde (pile)");
     if (++j->steps > j->max_steps) { snprintf(j->err, sizeof j->err, "Script arrêté : trop long (boucle infinie ?)"); fatal(j, 0); }
     switch (n->type) {
     case N_NUM: return num(n->num);
@@ -1439,6 +1725,33 @@ static val eval(js_t *j, node *n, env *e) {
         int s = 0;
         while (s < n->str->len && n->str->d[s] != '/') s++;
         return new_regex(j, mkstr(j, n->str->d + s + 1, n->str->len - s - 1), mkstr(j, n->str->d, s));
+    }
+    case N_TAG: {                                            /* étiquette`texte ${x}` */
+        val self = UNDEF, f;
+        if (n->a->type == N_MEMBER) { self = eval(j, n->a->a, e); f = get(j, self, key_of(j, n->a, e)); }
+        else f = eval(j, n->a, e);
+        node *t = n->b;
+        jobj *textes = mkarr(j);
+        val *args = alloc(j, (t->n / 2 + 2) * sizeof(val));
+        int na = 1;
+        for (int i = 0; i < t->n; i++) {
+            if (i & 1) args[na++] = eval(j, t->list[i], e);
+            else arr_push(j, textes, strv(t->list[i]->str));
+        }
+        setc(j, textes, "raw", objv(textes));
+        args[0] = objv(textes);
+        return call(j, f, self, args, na);
+    }
+    case N_YIELD: {
+        val v = n->a ? eval(j, n->a, e) : UNDEF;
+        if (!j->coro || j->coro->asynchrone) return UNDEF;
+        if (!(n->flags & F_PREFIX)) return coro_ceder(j, v);
+        val it, suivant, x;
+        if (iter_ouvrir(j, v, &it, &suivant)) { while (iter_suivant(j, it, suivant, &x)) coro_ceder(j, x); return iter_fin; }
+        jobj *tout = mkarr(j);
+        spread_into(j, tout, v);
+        for (int i = 0; i < tout->len; i++) coro_ceder(j, tout->items[i]);
+        return UNDEF;
     }
     case N_TPL: {
         jstr *s = cstr(j, "");
@@ -1476,12 +1789,15 @@ static val eval(js_t *j, node *n, env *e) {
                 val s = eval(j, p->a, e);
                 if (s.t == T_OBJ) {
                     if (s.o->kind == O_ARR) { char t[16]; for (int k = 0; k < s.o->len; k++) { num_to_str(k, t); setc(j, o, t, s.o->items[k]); } }
-                    for (int k = 0; k < s.o->np; k++) setprop(j, o, s.o->props[k].k, s.o->props[k].v);
+                    for (int k = 0; k < s.o->np; k++) { jstr *cle = s.o->props[k].k; setprop(j, o, cle, get(j, s, cle)); }
                 }
                 continue;
             }
             jstr *k = (p->flags & F_COMPUTED) ? to_str(j, eval(j, p->a, e)) : p->a->str;
-            setprop(j, o, k, eval(j, p->b, e));
+            val v = eval(j, p->b, e);
+            if (p->flags & F_GETTER) definir_acces(j, o, k, v, UNDEF);
+            else if (p->flags & F_SETTER) definir_acces(j, o, k, UNDEF, v);
+            else setprop(j, o, k, v);
         }
         return objv(o);
     }
@@ -1502,6 +1818,13 @@ static val eval(js_t *j, node *n, env *e) {
     case N_CALL: {
         val f, self = UNDEF;
         node *c = n->a;
+        if (c->type == N_ID && n->n && streq(c->str, "eval")) {        /* eval(...) direct : dans la portée courante */
+            val fe = eval(j, c, e);
+            if (fe.t == T_OBJ && fe.o->kind == O_NATIVE && fe.o->native == g_eval) {
+                val *args; int argc = eval_args(j, n, e, &args);
+                return argc && args[0].t == T_STR ? evaluer_texte(j, args[0].s, e) : argc ? args[0] : UNDEF;
+            }
+        }
         if (c->type == N_SUPER) {                            /* super(...) dans un constructeur */
             env *fe = func_env(e);
             jobj *home = fe->fnobj ? fe->fnobj->home : 0;
@@ -1542,7 +1865,7 @@ static val eval(js_t *j, node *n, env *e) {
             if (n->a->type == N_ID && !lookup(e, n->a->str)) return strv(cstr(j, "undefined"));
             v = eval(j, n->a, e);
             const char *t = v.t == T_UNDEF ? "undefined" : v.t == T_NULL ? "object" : v.t == T_BOOL ? "boolean" :
-                            v.t == T_NUM ? "number" : v.t == T_STR ? "string" : (v.o->kind == O_FUNC || v.o->kind == O_NATIVE) ? "function" : "object";
+                            v.t == T_NUM ? "number" : v.t == T_STR ? (est_symbole(v.s) ? "symbol" : "string") : est_fonction(v.o) ? "function" : "object";
             return strv(cstr(j, t));
         }
         if (n->op[0] == 'D') {                               /* delete */
@@ -1563,7 +1886,7 @@ static val eval(js_t *j, node *n, env *e) {
         case '+': return num(to_num(j, v));
         case '~': return num(~to_i32(to_num(j, v)));
         case 'V': return UNDEF;
-        case 'A': return v;                                  /* await : valeur telle quelle */
+        case 'A': return attendre(j, v);
         }
         return UNDEF;
     }
@@ -1625,7 +1948,8 @@ static val make_class(js_t *j, node *c, env *e) {
     if (parent.t == T_OBJ) {
         cls->home = parent.o;
         cls->proto = parent.o;
-        proto->proto = parent.o->kind == O_NATIVE ? j->obj_proto : fn_proto_obj(j, parent.o);
+        val pp = get(j, parent, cstr(j, "prototype"));
+        proto->proto = pp.t == T_OBJ ? pp.o : j->obj_proto;
     } else if (c->a) throw_err(j, "TypeError", "la classe parente n'est pas un constructeur");
     jobj *holder = mkobj(j, 0); holder->fn = c;               /* pour initialiser les champs dans construct() */
     setc(j, cls, "\001" "fields", objv(holder));
@@ -1641,8 +1965,10 @@ static val make_class(js_t *j, node *c, env *e) {
         jstr *k = (m->flags & F_COMPUTED) ? to_str(j, eval(j, m->a, ce)) : m->a->str;
         val f = make_func(j, m->b, ce);
         f.o->home = cls->home;
-        if (m->flags & F_GETTER) { m->b->flags |= F_GETTER; f.o->bound_this.t = T_BOOL; }
-        setprop(j, (m->flags & F_STATIC) ? cls : proto, k, f);
+        jobj *ou = (m->flags & F_STATIC) ? cls : proto;
+        if (m->flags & F_GETTER) definir_acces(j, ou, k, f, UNDEF);
+        else if (m->flags & F_SETTER) definir_acces(j, ou, k, UNDEF, f);
+        else setprop(j, ou, k, f);
     }
     return objv(cls);
 }
@@ -1667,7 +1993,7 @@ static void hisser_var(js_t *j, node *n, env *e) {
         return;
     }
     if (n->type != S_BLOCK && n->type != S_IF && n->type != S_WHILE && n->type != S_DO && n->type != S_FOR &&
-        n->type != S_FORIN && n->type != S_FOROF && n->type != S_TRY && n->type != S_SWITCH) return;
+        n->type != S_FORIN && n->type != S_FOROF && n->type != S_TRY && n->type != S_SWITCH && n->type != S_LABEL) return;
     hisser_var(j, n->a, e); hisser_var(j, n->b, e); hisser_var(j, n->c, e); hisser_var(j, n->d, e);
     for (int i = 0; i < n->n; i++) hisser_var(j, n->list[i], e);
 }
@@ -1697,6 +2023,15 @@ static void bind_loop_var(js_t *j, node *decl, env *e, val v) {
     else bind_pattern(j, decl, e, v, false, false);
 }
 
+/* « break » et « continue », avec ou sans étiquette */
+#define SORTIE_DE_BOUCLE(c) \
+    if ((c) == C_RETURN) return (c); \
+    if ((c) == C_BREAK || (c) == C_CONTINUE) { \
+        if (j->label && !(n->str && jeq(j->label, n->str))) return (c); \
+        j->label = 0; \
+        if ((c) == C_BREAK) break; \
+    }
+
 static int exec(js_t *j, node *n, env *e, val *ret) {
     switch (n->type) {
     case S_EMPTY: return C_NORMAL;
@@ -1714,13 +2049,19 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
             }
         }
         return C_NORMAL;
-    case S_FUNC: return C_NORMAL;                            /* déjà « hissée » */
+    case S_FUNC:                                             /* déjà « hissée », sauf « if (x) function f(){} » */
+        if (!lookup(e, n->str)) declare(j, func_env(e), n->str, make_func(j, n->a, e), false);
+        return C_NORMAL;
     case S_CLASS: declare(j, e, n->str, make_class(j, n->a, e), false); return C_NORMAL;
     case S_BLOCK: {
         bool needs = false;                                  /* une portée seulement si le bloc déclare quelque chose */
         for (int i = 0; i < n->n && !needs; i++) { int t = n->list[i]->type; needs = (t == S_VAR && !(n->list[i]->flags & F_VAR)) || t == S_FUNC || t == S_CLASS; }
         if (!needs) return exec_block(j, n, e, ret);
-        env *be = mkenv(j, e, false); hoist(j, n, be); return exec_block(j, n, be, ret);
+        env *be = mkenv(j, e, false);
+        hoist(j, n, be);
+        for (int i = 0; i < n->n; i++)                        /* « if (x) function f(){} » : visible aussi dans la fonction */
+            if (n->list[i]->type == S_FUNC) { var_t *x = lookup(be, n->list[i]->str); if (x) declare(j, func_env(e), x->k, x->v, false); }
+        return exec_block(j, n, be, ret);
     }
     case S_IF:
         if (truthy(eval(j, n->a, e))) return exec(j, n->b, e, ret);
@@ -1728,15 +2069,13 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
     case S_WHILE:
         while (truthy(eval(j, n->a, e))) {
             int c = exec(j, n->b, e, ret);
-            if (c == C_BREAK) break;
-            if (c == C_RETURN) return c;
+            SORTIE_DE_BOUCLE(c)
         }
         return C_NORMAL;
     case S_DO:
         do {
             int c = exec(j, n->b, e, ret);
-            if (c == C_BREAK) break;
-            if (c == C_RETURN) return c;
+            SORTIE_DE_BOUCLE(c)
         } while (truthy(eval(j, n->a, e)));
         return C_NORMAL;
     case S_FOR: {
@@ -1748,8 +2087,7 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
             if (fe->n) for (int i = 0; i < fe->n; i++) declare(j, it, fe->v[i].k, fe->v[i].v, false);
             int c = exec(j, n->d, it, ret);
             for (int i = 0; i < fe->n && i < it->n; i++) fe->v[i].v = it->v[i].v;
-            if (c == C_BREAK) break;
-            if (c == C_RETURN) return c;
+            SORTIE_DE_BOUCLE(c)
             if (n->c) eval(j, n->c, fe);
         }
         return C_NORMAL;
@@ -1757,6 +2095,16 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
     case S_FORIN: case S_FOROF: {
         val o = eval(j, n->b, e);
         jobj *keys = mkarr(j);
+        val it, suivant, v;
+        if (n->type == S_FOROF && !(o.t == T_OBJ && o.o->kind == O_ARR) && iter_ouvrir(j, o, &it, &suivant)) {
+            while (iter_suivant(j, it, suivant, &v)) {       /* au fur et à mesure : un générateur peut être sans fin */
+                env *tour = mkenv(j, e, false);
+                bind_loop_var(j, n->a, tour, v);
+                int c = exec(j, n->c, tour, ret);
+                SORTIE_DE_BOUCLE(c)
+            }
+            return C_NORMAL;
+        }
         if (n->type == S_FOROF) spread_into(j, keys, o);
         else if (o.t == T_OBJ) {
             char t[16];
@@ -1767,14 +2115,18 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
             env *it = mkenv(j, e, false);
             bind_loop_var(j, n->a, it, keys->items[i]);
             int c = exec(j, n->c, it, ret);
-            if (c == C_BREAK) break;
-            if (c == C_RETURN) return c;
+            SORTIE_DE_BOUCLE(c)
         }
         return C_NORMAL;
     }
     case S_RETURN: *ret = n->a ? eval(j, n->a, e) : UNDEF; return C_RETURN;
-    case S_BREAK: return C_BREAK;
-    case S_CONTINUE: return C_CONTINUE;
+    case S_BREAK: j->label = n->str; return C_BREAK;
+    case S_CONTINUE: j->label = n->str; return C_CONTINUE;
+    case S_LABEL: {
+        int c = exec(j, n->a, e, ret);
+        if (c == C_BREAK && j->label && jeq(j->label, n->str)) { j->label = 0; return C_NORMAL; }
+        return c;
+    }
     case S_THROW: throw_val(j, eval(j, n->a, e)); return C_NORMAL;
     case S_SWITCH: {
         val v = eval(j, n->a, e);
@@ -1785,7 +2137,7 @@ static int exec(js_t *j, node *n, env *e, val *ret) {
         if (start < 0) return C_NORMAL;
         for (int i = start; i < n->n; i++) {
             int c = exec_block(j, n->list[i], se, ret);
-            if (c == C_BREAK) break;
+            if (c == C_BREAK && !j->label) break;
             if (c != C_NORMAL) return c;
         }
         return C_NORMAL;
@@ -1923,7 +2275,7 @@ static void inspect(js_t *j, val v, char **b, int *len, int *cap, int depth, boo
         return;
     }
     val m = get(j, v, cstr(j, "message"));
-    if (m.t == T_STR && own(o, cstr(j, "name"))) { jstr *s = to_str(j, v); app(b, len, cap, s->d, s->len); return; }
+    if (m.t == T_STR && (own(o, cstr(j, "stack")) || own(o, cstr(j, "name")))) { jstr *s = to_str(j, v); app(b, len, cap, s->d, s->len); return; }
     int shown = 0;
     for (int i = 0; i < o->np; i++) if (o->props[i].k->d[0] != 1) shown++;
     if (!shown) { app(b, len, cap, "{}", 2); return; }
@@ -1955,55 +2307,92 @@ static val c_log(js_t *j, val self, val *a, int n, jobj *fn) {
 }
 
 /* ---- JSON ---- */
-static void json_out(js_t *j, val v, char **b, int *len, int *cap, int depth) {
-    if (depth > 20) return;
-    if (v.t == T_STR) {
-        app(b, len, cap, "\"", 1);
-        for (int i = 0; i < v.s->len; i++) {
-            char c = v.s->d[i]; char t[8];
-            if (c == '"' || c == '\\') { t[0] = '\\'; t[1] = c; app(b, len, cap, t, 2); }
-            else if (c == '\n') app(b, len, cap, "\\n", 2);
-            else if (c == '\t') app(b, len, cap, "\\t", 2);
-            else if (c == '\r') app(b, len, cap, "\\r", 2);
-            else if ((uint8_t)c < 32) { snprintf(t, sizeof t, "\\u%04x", c); app(b, len, cap, t, 6); }
-            else app(b, len, cap, &c, 1);
+typedef struct { js_t *j; char *b; int len, cap; val filtre; jobj *liste; jstr *pas; } js_json_t;
+static void json_texte(js_json_t *s, jstr *t) {
+    app(&s->b, &s->len, &s->cap, "\"", 1);
+    for (int i = 0; i < t->len; i++) {
+        char c = t->d[i]; char x[8];
+        if (c == '"' || c == '\\') { x[0] = '\\'; x[1] = c; app(&s->b, &s->len, &s->cap, x, 2); }
+        else if (c == '\n') app(&s->b, &s->len, &s->cap, "\\n", 2);
+        else if (c == '\t') app(&s->b, &s->len, &s->cap, "\\t", 2);
+        else if (c == '\r') app(&s->b, &s->len, &s->cap, "\\r", 2);
+        else if ((uint8_t)c < 32) { snprintf(x, sizeof x, "\\u%04x", c); app(&s->b, &s->len, &s->cap, x, 6); }
+        else app(&s->b, &s->len, &s->cap, &c, 1);
+    }
+    app(&s->b, &s->len, &s->cap, "\"", 1);
+}
+/* applique toJSON puis la fonction de remplacement ; faux si la valeur ne s'écrit pas */
+static bool json_prete(js_json_t *s, val porteur, jstr *cle, val *v) {
+    js_t *j = s->j;
+    if (v->t == T_OBJ && !est_fonction(v->o)) {
+        val t = get(j, *v, cstr(j, "toJSON"));
+        if (appelable(t)) { val k = strv(cle); *v = call(j, t, *v, &k, 1); }
+    }
+    if (appelable(s->filtre)) { val a[2] = { strv(cle), *v }; *v = call(j, s->filtre, porteur, a, 2); }
+    if (v->t == T_UNDEF || (v->t == T_OBJ && est_fonction(v->o)) || (v->t == T_STR && est_symbole(v->s))) return false;
+    return true;
+}
+static void json_ligne(js_json_t *s, int depth) {
+    if (!s->pas->len) return;
+    app(&s->b, &s->len, &s->cap, "\n", 1);
+    for (int i = 0; i < depth; i++) app(&s->b, &s->len, &s->cap, s->pas->d, s->pas->len);
+}
+static void json_out(js_json_t *s, val v, int depth) {
+    js_t *j = s->j;
+    if (s->len > 4000000) throw_err(j, "RangeError", "texte JSON trop grand");
+    if (v.t == T_STR) { json_texte(s, v.s); return; }
+    if (v.t == T_NUM && (v.n != v.n || v.n == 1.0 / 0.0 || v.n == -1.0 / 0.0)) { app(&s->b, &s->len, &s->cap, "null", 4); return; }
+    if (v.t != T_OBJ) { jstr *t = to_str(j, v); app(&s->b, &s->len, &s->cap, t->d, t->len); return; }
+    if (depth > 24) throw_err(j, "TypeError", "objet cyclique ou trop profond pour JSON");
+    jobj *o = v.o;
+    if (o->kind == O_ARR) {
+        app(&s->b, &s->len, &s->cap, "[", 1);
+        for (int i = 0; i < o->len; i++) {
+            if (i) app(&s->b, &s->len, &s->cap, ",", 1);
+            json_ligne(s, depth + 1);
+            val x = o->items[i];
+            char t[16]; num_to_str(i, t);
+            if (json_prete(s, v, cstr(j, t), &x)) json_out(s, x, depth + 1); else app(&s->b, &s->len, &s->cap, "null", 4);
         }
-        app(b, len, cap, "\"", 1);
+        if (o->len) json_ligne(s, depth);
+        app(&s->b, &s->len, &s->cap, "]", 1);
         return;
     }
-    if (v.t == T_NUM && (v.n != v.n || v.n == 1.0 / 0.0 || v.n == -1.0 / 0.0)) { app(b, len, cap, "null", 4); return; }
-    if (v.t != T_OBJ) { jstr *s = to_str(j, v); app(b, len, cap, s->d, s->len); return; }
-    if (v.o->kind == O_ARR) {
-        app(b, len, cap, "[", 1);
-        for (int i = 0; i < v.o->len; i++) {
-            if (i) app(b, len, cap, ",", 1);
-            val x = v.o->items[i];
-            if (x.t == T_UNDEF || (x.t == T_OBJ && x.o->kind >= O_FUNC)) app(b, len, cap, "null", 4); else json_out(j, x, b, len, cap, depth + 1);
-        }
-        app(b, len, cap, "]", 1);
-        return;
-    }
-    if (v.o->kind != O_OBJ) { app(b, len, cap, "null", 4); return; }
-    app(b, len, cap, "{", 1);
+    jobj *cles = s->liste ? s->liste : keys_arr(j, v, 0);
+    app(&s->b, &s->len, &s->cap, "{", 1);
     int k = 0;
-    for (int i = 0; i < v.o->np; i++) {
-        val x = v.o->props[i].v;
-        if (x.t == T_UNDEF || (x.t == T_OBJ && x.o->kind >= O_FUNC) || v.o->props[i].k->d[0] == 1) continue;
-        if (k++) app(b, len, cap, ",", 1);
-        json_out(j, strv(v.o->props[i].k), b, len, cap, depth + 1);
-        app(b, len, cap, ":", 1);
-        json_out(j, x, b, len, cap, depth + 1);
+    for (int i = 0; i < cles->len; i++) {
+        jstr *cle = to_str(j, cles->items[i]);
+        if (s->liste && !own(o, cle)) continue;
+        val x = get(j, v, cle);
+        if (!json_prete(s, v, cle, &x)) continue;
+        if (k++) app(&s->b, &s->len, &s->cap, ",", 1);
+        json_ligne(s, depth + 1);
+        json_texte(s, cle);
+        app(&s->b, &s->len, &s->cap, ":", 1);
+        if (s->pas->len) app(&s->b, &s->len, &s->cap, " ", 1);
+        json_out(s, x, depth + 1);
     }
-    app(b, len, cap, "}", 1);
+    if (k) json_ligne(s, depth);
+    app(&s->b, &s->len, &s->cap, "}", 1);
 }
 
+static jobj *keys_arr(js_t *j, val o, int mode);
 static val j_stringify(js_t *j, val self, val *a, int n, jobj *fn) {
     (void)self; (void)fn;
-    if (ARG(0).t == T_UNDEF) return UNDEF;
-    int cap = 256, len = 0; char *b = kmalloc(cap); b[0] = 0;
-    json_out(j, ARG(0), &b, &len, &cap, 0);
-    jstr *s = mkstr(j, b, len); kfree(b);
-    return strv(s);
+    js_json_t s = { j, 0, 0, 256, UNDEF, 0, cstr(j, "") };
+    val filtre = ARG(1), pas = ARG(2), v = ARG(0);
+    if (appelable(filtre)) s.filtre = filtre;
+    else if (filtre.t == T_OBJ && filtre.o->kind == O_ARR) s.liste = filtre.o;
+    if (pas.t == T_NUM) { int k = pas.n > 10 ? 10 : pas.n < 0 ? 0 : (int)pas.n; s.pas = mkstr(j, "          ", k); }
+    else if (pas.t == T_STR) s.pas = pas.s->len > 10 ? mkstr(j, pas.s->d, 10) : pas.s;
+    jobj *porteur = mkobj(j, j->obj_proto);
+    setc(j, porteur, "", v);
+    s.b = kmalloc(s.cap); s.b[0] = 0;
+    val r = UNDEF;
+    if (json_prete(&s, objv(porteur), cstr(j, ""), &v)) { json_out(&s, v, 0); r = strv(mkstr(j, s.b, s.len)); }
+    kfree(s.b);
+    return r;
 }
 
 typedef struct { js_t *j; const char *s; int p, n; } jp_t;
@@ -2050,7 +2439,31 @@ static val jparse(jp_t *p, int depth) {
     return num(str_to_num(p->s + st, p->p - st, true));
 }
 
+static jobj *keys_arr(js_t *j, val o, int mode);
+/* la fonction de relecture de JSON.parse : des feuilles vers la racine */
+static val j_revoir(js_t *j, val porteur, jstr *cle, val f, int prof) {
+    val v = get(j, porteur, cle);
+    if (v.t == T_OBJ && prof < 24) {
+        jobj *cles = keys_arr(j, v, 0);
+        for (int i = 0; i < cles->len; i++) {
+            jstr *k = to_str(j, cles->items[i]);
+            val x = j_revoir(j, v, k, f, prof + 1);
+            if (x.t != T_UNDEF) put(j, v, k, x);
+            else if (v.o->kind == O_OBJ) { prop_t *p = own(v.o, k); if (p) { int q = p - v.o->props; memmove(v.o->props + q, v.o->props + q + 1, (v.o->np - q - 1) * sizeof(prop_t)); v.o->np--; } }
+        }
+    }
+    val a[2] = { strv(cle), v };
+    return call(j, f, porteur, a, 2);
+}
+static val j_parse_brut(js_t *j, val self, val *a, int n, jobj *fn);
 static val j_parse(js_t *j, val self, val *a, int n, jobj *fn) {
+    val v = j_parse_brut(j, self, a, n, fn);
+    if (!appelable(ARG(1))) return v;
+    jobj *porteur = mkobj(j, j->obj_proto);
+    setc(j, porteur, "", v);
+    return j_revoir(j, objv(porteur), cstr(j, ""), ARG(1), 0);
+}
+static val j_parse_brut(js_t *j, val self, val *a, int n, jobj *fn) {
     (void)self; (void)fn;
     jstr *s = to_str(j, ARG(0));
     jp_t p = { j, s->d, 0, s->len };
@@ -2142,9 +2555,12 @@ static val g_of(js_t *j, val self, val *a, int n, jobj *fn) { (void)self; (void)
 
 static val g_error(js_t *j, val self, val *a, int n, jobj *fn) {
     prop_t *pp = own(fn, cstr(j, "prototype"));
-    jobj *o = self.t == T_OBJ ? self.o : mkobj(j, pp && pp->v.t == T_OBJ ? pp->v.o : j->obj_proto);
-    setc(j, o, "name", fn->data[0]);
-    setc(j, o, "message", n ? strv(to_str(j, a[0])) : strv(cstr(j, "")));
+    bool fille = self.t == T_OBJ && self.o != j->window;       /* super() dans « class E extends Error » */
+    jobj *o = fille ? self.o : mkobj(j, pp && pp->v.t == T_OBJ ? pp->v.o : j->obj_proto);
+    jstr *m = n && a[0].t != T_UNDEF ? to_str(j, a[0]) : cstr(j, "");
+    if (n && a[0].t != T_UNDEF) setc(j, o, "message", strv(m));
+    setc(j, o, "stack", strv(concat(j, concat(j, fn->data[0].s, cstr(j, ": ")), m)));
+    if (n > 1 && a[1].t == T_OBJ) { val c = get(j, a[1], cstr(j, "cause")); if (c.t != T_UNDEF) setc(j, o, "cause", c); }
     return objv(o);
 }
 
@@ -2153,6 +2569,7 @@ static val g_now(js_t *j, val self, val *a, int n, jobj *fn) { (void)j; (void)se
 /* ---- Object ---- */
 static jobj *keys_arr(js_t *j, val o, int mode) {      /* 0 clés, 1 valeurs, 2 paires */
     jobj *r = mkarr(j);
+    if (o.t == T_OBJ && o.o->kind == O_PROXY) o = o.o->data[0];
     if (o.t != T_OBJ) return r;
     char t[16];
     if (o.o->kind == O_ARR)
@@ -2164,9 +2581,12 @@ static jobj *keys_arr(js_t *j, val o, int mode) {      /* 0 clés, 1 valeurs, 2 
         }
     for (int i = 0; i < o.o->np; i++) {
         prop_t *p = &o.o->props[i];
-        if (p->k->d[0] == 1 || (o.o->kind >= O_FUNC && (streq(p->k, "name") || streq(p->k, "prototype")))) continue;
-        if (mode == 0) arr_push(j, r, strv(p->k)); else if (mode == 1) arr_push(j, r, p->v);
-        else { jobj *q = mkarr(j); arr_push(j, q, strv(p->k)); arr_push(j, q, p->v); arr_push(j, r, objv(q)); }
+        if (p->k->d[0] == 1 || (est_fonction(o.o) && (streq(p->k, "name") || streq(p->k, "prototype")))) continue;
+        jstr *cle = p->k;
+        if (mode == 0) { arr_push(j, r, strv(cle)); continue; }
+        val v = get(j, o, cle);
+        if (mode == 1) arr_push(j, r, v);
+        else { jobj *q = mkarr(j); arr_push(j, q, strv(cle)); arr_push(j, q, v); arr_push(j, r, objv(q)); }
     }
     return r;
 }
@@ -2188,13 +2608,12 @@ static val o_setproto(js_t *j, val self, val *a, int n, jobj *fn) { (void)j; (vo
 static val o_defprop(js_t *j, val self, val *a, int n, jobj *fn) {
     (void)self; (void)fn;
     if (ARG(0).t != T_OBJ || ARG(2).t != T_OBJ) return ARG(0);
-    val v = get(j, ARG(2), cstr(j, "value")), g = get(j, ARG(2), cstr(j, "get"));
-    if (g.t == T_OBJ && g.o->kind == O_FUNC) {
-        jobj *gf = mkobj(j, j->fun_proto); *gf = *g.o; gf->bound_this.t = T_BOOL;
-        node *copy = alloc(j, sizeof(node)); *copy = *g.o->fn; copy->flags |= F_GETTER; gf->fn = copy;
-        v = objv(gf);
-    }
-    put(j, ARG(0), to_str(j, ARG(1)), v);
+    val v = get(j, ARG(2), cstr(j, "value")), g = get(j, ARG(2), cstr(j, "get")), s = get(j, ARG(2), cstr(j, "set"));
+    jstr *k = to_str(j, ARG(1));
+    jobj *o = ARG(0).o;
+    if (appelable(g) || appelable(s)) definir_acces(j, o, k, g, s);
+    else if (o->kind == O_ARR || o == j->window || o->kind == O_PROXY) put(j, ARG(0), k, v);
+    else setprop(j, o, k, v);
     return ARG(0);
 }
 static val o_hasown(js_t *j, val self, val *a, int n, jobj *fn) {
@@ -2204,7 +2623,30 @@ static val o_hasown(js_t *j, val self, val *a, int n, jobj *fn) {
     if (self.o->kind == O_ARR && index_of(k, &idx)) return boolv(idx < self.o->len);
     return boolv(own(self.o, k) != 0);
 }
-static val o_tostring(js_t *j, val self, val *a, int n, jobj *fn) { (void)a; (void)n; (void)fn; return strv(self.t == T_OBJ && self.o->kind == O_ARR ? to_str(j, self) : cstr(j, "[object Object]")); }
+static val o_tostring(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)a; (void)n; (void)fn;
+    return strv(cstr(j, self.t == T_OBJ && est_fonction(self.o) ? "function () { [code] }" : "[object Object]"));
+}
+/* Object.prototype.toString.call(x) : sert aux pages à reconnaître le type */
+static val o_classe(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)fn;
+    val v = ARG(0);
+    const char *t = "Object";
+    (void)self;
+    if (v.t == T_UNDEF) t = "Undefined";
+    else if (v.t == T_NULL) t = "Null";
+    else if (v.t == T_NUM) t = "Number";
+    else if (v.t == T_BOOL) t = "Boolean";
+    else if (v.t == T_STR) t = est_symbole(v.s) ? "Symbol" : "String";
+    else if (v.o->kind == O_ARR) t = "Array";
+    else if (est_fonction(v.o)) t = "Function";
+    else if (v.o->proto == j->re_proto) t = "RegExp";
+    else if (own(v.o, cstr(j, "_t"))) t = "Date";
+    else if (own(v.o, cstr(j, "stack"))) t = "Error";
+    char m[40];
+    snprintf(m, sizeof m, "[object %s]", t);
+    return strv(cstr(j, m));
+}
 
 /* ---- Function.prototype ---- */
 static val f_call(js_t *j, val self, val *a, int n, jobj *fn) { (void)fn; return call(j, self, ARG(0), n > 1 ? a + 1 : 0, n > 1 ? n - 1 : 0); }
@@ -2235,8 +2677,14 @@ static val f_bind(js_t *j, val self, val *a, int n, jobj *fn) {
 
 /* ---- Array.prototype ---- */
 static jobj *this_arr(js_t *j, val self) {
-    if (self.t != T_OBJ || self.o->kind != O_ARR) throw_err(j, "TypeError", "méthode de tableau appelée sur autre chose");
-    return self.o;
+    if (self.t == T_OBJ && self.o->kind == O_ARR) return self.o;
+    jobj *r = mkarr(j);                                      /* « Array.prototype.x.call(presque un tableau) » : sur une copie */
+    if (self.t == T_STR) spread_into(j, r, self);
+    else if (self.t == T_OBJ) {
+        int l = (int)to_num(j, get(j, self, cstr(j, "length")));
+        for (int i = 0; i < l && i < 100000; i++) { char t[16]; num_to_str(i, t); arr_push(j, r, get(j, self, cstr(j, t))); }
+    } else throw_err(j, "TypeError", "méthode de tableau appelée sur rien");
+    return r;
 }
 static int rel_index(double v, int len) { int i = (int)v; if (v != v) i = 0; if (i < 0) { i += len; if (i < 0) i = 0; } if (i > len) i = len; return i; }
 
@@ -2393,6 +2841,7 @@ static const regex_t *motif_de(js_t *j, val re) {
     for (int k = 0; k < opt->len; k++) o |= opt->d[k] == 'i' ? RE_I : opt->d[k] == 'm' ? RE_M : opt->d[k] == 's' ? RE_S : 0;
     const regex_t *r = re_compiler(src->d, src->len, o);
     if (!r) throw_err(j, "SyntaxError", "expression régulière non comprise");
+    j->re_courant = r;
     return r;
 }
 static bool drapeau(js_t *j, val re, const char *nom) { return truthy(get(j, re, cstr(j, nom))); }
@@ -2405,6 +2854,14 @@ static val re_resultat(js_t *j, jstr *s, const int *caps, int groupes) {
         arr_push(j, a, caps[2 * g] >= 0 && caps[2 * g + 1] >= caps[2 * g] ? strv(mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g])) : UNDEF);
     setc(j, a, "index", num(byte_to_idx(s, caps[0])));
     setc(j, a, "input", strv(s));
+    val noms = UNDEF;
+    for (int g = 1; g < groupes; g++) {
+        const char *nom; int l;
+        if (!re_nom(j->re_courant, g, &nom, &l)) continue;
+        if (noms.t == T_UNDEF) noms = objv(mkobj(j, j->obj_proto));
+        put(j, noms, mkstr(j, nom, l), a->items[g]);
+    }
+    setc(j, a, "groups", noms);
     return objv(a);
 }
 static val re_exec_js(js_t *j, val re, jstr *s) {
@@ -2454,6 +2911,20 @@ static jstr *re_modele(js_t *j, jstr *m, jstr *s, const int *caps, int groupes) 
         jstr *x = 0;
         if (c == '$') x = cstr(j, "$");
         else if (c == '&') x = mkstr(j, s->d + caps[0], caps[1] - caps[0]);
+        else if (c == '<') {                                                   /* $<nom> */
+            int f = i + 2;
+            while (f < m->len && m->d[f] != '>') f++;
+            for (int g = 1; g < groupes && f < m->len; g++) {
+                const char *nom; int l;
+                if (re_nom(j->re_courant, g, &nom, &l) && l == f - i - 2 && !memcmp(nom, m->d + i + 2, l)) {
+                    x = caps[2 * g] >= 0 ? mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g]) : cstr(j, "");
+                    r = concat(j, concat(j, r, mkstr(j, m->d + debut, i - debut)), x);
+                    i = f; debut = f + 1;
+                    break;
+                }
+            }
+            continue;
+        }
         else if (c >= '1' && c <= '9' && c - '0' < groupes) {
             int g = c - '0';
             x = caps[2 * g] >= 0 ? mkstr(j, s->d + caps[2 * g], caps[2 * g + 1] - caps[2 * g]) : cstr(j, "");
@@ -2534,6 +3005,10 @@ static int byte_to_idx(jstr *s, int b) { int n = 0; for (int i = 0; i < b && i <
 
 static val s_method(js_t *j, val self, val *a, int n, jobj *fn) {
     jstr *s = this_str(j, self);
+    if ((int)fn->data[0].n == 22 && est_symbole(s)) {           /* Symbol(nom).toString() */
+        int f = 2; while (f < s->len && s->d[f] != 1) f++;
+        return strv(concat(j, concat(j, cstr(j, "Symbol("), mkstr(j, s->d + 2, f - 2)), cstr(j, ")")));
+    }
     int op = (int)fn->data[0].n, len = ulen(s);
     switch (op) {
     case 0: { int i = (int)to_num(j, ARG(0)); return strv(i >= 0 && i < len ? usub(j, s, i, i + 1) : cstr(j, "")); }   /* charAt */
@@ -2679,8 +3154,15 @@ static val n_toString(js_t *j, val self, val *a, int n, jobj *fn) {
 /* ---- minuteries : exécutées à la fin du script, dans l'ordre ---- */
 static val g_timeout(js_t *j, val self, val *a, int n, jobj *fn) {
     (void)self; (void)fn;
-    if (ARG(0).t == T_OBJ && j->timers->len < 1000) arr_push(j, j->timers, ARG(0));
-    return num(j->timers->len);
+    int id = ++j->no_minuterie;
+    if (appelable(ARG(0)) && j->timers->len < 1000) {
+        double d = n > 1 ? to_num(j, a[1]) : 0;
+        if (!(d >= 0)) d = 0;
+        jobj *t = mkarr(j);
+        arr_push(j, t, a[0]); arr_push(j, t, num(j->horloge + d)); arr_push(j, t, num(id));
+        arr_push(j, j->timers, objv(t));
+    }
+    return num(id);
 }
 
 /* ---- document (page web) ---- */
@@ -2725,157 +3207,112 @@ static bool el_put(js_t *j, val o, jstr *k, val v) {
 }
 
 /* ================================================================ création du moteur */
+static val g_Symbol(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self;
+    jstr *d = n && a[0].t != T_UNDEF ? to_str(j, a[0]) : cstr(j, "");
+    jstr *r = concat(j, cstr(j, "\001" "@"), d);
+    if ((int)fn->data[0].n) return strv(r);                  /* Symbol.for : le même pour le même nom */
+    char t[20];
+    snprintf(t, sizeof t, "\001%d", ++j->no_symbole);
+    return strv(concat(j, r, cstr(j, t)));
+}
+static val g_fromCharCode(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self;
+    bool points = fn->data[0].n != 0;
+    if (n > 65536) n = 65536;
+    char *b = alloc(j, n * 4 + 1);
+    int l = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t c = (uint32_t)to_i32(to_num(j, a[i]));
+        if (!points) c &= 0xFFFF;
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n) {
+            uint32_t d = (uint32_t)to_i32(to_num(j, a[i + 1])) & 0xFFFF;
+            if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
+        }
+        put_utf8(b, &l, c > 0x10FFFF ? '?' : c);
+    }
+    return strv(mkstr(j, b, l));
+}
+static val s_codePointAt(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)fn;
+    jstr *s = to_str(j, self);
+    int i = n ? (int)to_num(j, a[0]) : 0;
+    if (i < 0 || i >= ulen(s)) return UNDEF;
+    int o = uoff(s, i);
+    uint8_t c = s->d[o];
+    uint32_t v = c;
+    int plus = 0;
+    if (c >= 0xF0) { v = c & 7; plus = 3; } else if (c >= 0xE0) { v = c & 15; plus = 2; } else if (c >= 0xC0) { v = c & 31; plus = 1; }
+    for (int k = 1; k <= plus && o + k < s->len; k++) v = (v << 6) | (s->d[o + k] & 0x3F);
+    return num(v);
+}
+static val g_micro(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    if (appelable(ARG(0)) && j->micro->len < 100000) arr_push(j, j->micro, ARG(0));
+    return UNDEF;
+}
+static val g_annuler(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    double id = to_num(j, ARG(0));
+    for (int i = 0; i < j->timers->len; i++) {
+        jobj *t = j->timers->items[i].o;
+        if (t->items[2].n == id) t->items[0] = UNDEF;
+    }
+    return UNDEF;
+}
+static val g_Proxy(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    if (ARG(0).t != T_OBJ || ARG(1).t != T_OBJ) throw_err(j, "TypeError", "Proxy demande deux objets");
+    if (est_fonction(ARG(0).o)) return ARG(0);
+    jobj *p = mkobj(j, ARG(0).o->proto);
+    p->kind = O_PROXY; p->data[0] = ARG(0); p->data[1] = ARG(1);
+    return objv(p);
+}
+
+/* exécute une suite (promesse, minuterie) : une erreur dedans n'empêche pas les autres */
+static void appel_protege(js_t *j, val f) {
+    if (!appelable(f)) return;
+    void *jb[5], **avant = j->catch_jmp;
+    int depth = j->depth;
+    j->catch_jmp = jb;
+    if (__builtin_setjmp(jb) == 0) call(j, f, UNDEF, 0, 0);
+    else if (j->host.print) {
+        jstr *m = to_str(j, j->thrown);
+        char t[220];
+        int l = snprintf(t, sizeof t, "Uncaught (suite) : %s\n", m->d);
+        j->host.print(j->host.ud, t, l < (int)sizeof t ? l : (int)sizeof t - 1);
+    }
+    j->catch_jmp = avant;
+    j->depth = depth;
+}
+/* après le script : les promesses d'abord, puis la minuterie la plus proche, et ainsi de suite */
+static void boucle_evenements(js_t *j) {
+    for (int tours = 0; tours < 3000; tours++) {
+        for (int k = 0; j->micro_tete < j->micro->len && k < 20000; k++) appel_protege(j, j->micro->items[j->micro_tete++]);
+        j->micro->len = j->micro_tete = 0;
+        int m = -1;
+        for (int i = 0; i < j->timers->len; i++) {
+            jobj *t = j->timers->items[i].o;
+            if (m < 0 || t->items[1].n < j->timers->items[m].o->items[1].n) m = i;
+        }
+        if (m < 0) break;
+        jobj *t = j->timers->items[m].o;
+        val f = t->items[0];
+        if (t->items[1].n > j->horloge) j->horloge = t->items[1].n;
+        memmove(j->timers->items + m, j->timers->items + m + 1, (j->timers->len - m - 1) * sizeof(val));
+        j->timers->len--;
+        if (j->horloge > 60000) break;                        /* une page qui attend plus d'une minute attendra */
+        appel_protege(j, f);
+    }
+    j->timers->len = 0;
+    j->horloge = 0;
+}
+
 static jobj *new_ns(js_t *j, const char *name) { jobj *o = mkobj(j, j->obj_proto); declare(j, j->global, cstr(j, name), objv(o), false); return o; }
 static void defg(js_t *j, const char *name, native_fn f) { jobj *fo = mknative(j, f); setc(j, fo, "name", strv(cstr(j, name))); declare(j, j->global, cstr(j, name), objv(fo), false); }
 static jobj *defn_op(js_t *j, jobj *o, const char *name, native_fn f, int op) { jobj *fo = mknative(j, f); fo->data[0] = num(op); setc(j, fo, "name", strv(cstr(j, name))); setc(j, o, name, objv(fo)); return fo; }
 
-static const char PRELUDE[] =
-"var top = window, parent = window, frames = window;\n"
-"var location = { href: '', protocol: 'https:', host: '', hostname: '', port: '', pathname: '/', search: '', hash: '', origin: '',\n"
-"  replace: function () {}, assign: function () {}, reload: function () {}, toString: function () { return this.href; } };\n"
-"function __rien() {}\n"
-"function __element(nom) {\n"
-"  return { tagName: nom, nodeName: nom, nodeType: 1, style: {}, dataset: {}, children: [], childNodes: [], className: '', id: '', innerHTML: '', textContent: '',\n"
-"    classList: { add: __rien, remove: __rien, toggle: __rien, contains: function () { return false; } },\n"
-"    setAttribute: __rien, removeAttribute: __rien, getAttribute: function () { return null; }, hasAttribute: function () { return false; },\n"
-"    appendChild: function (c) { return c; }, insertBefore: function (c) { return c; }, removeChild: function (c) { return c; },\n"
-"    addEventListener: __rien, removeEventListener: __rien, focus: __rien, remove: __rien,\n"
-"    querySelector: function () { return null; }, querySelectorAll: function () { return []; }, getElementsByTagName: function () { return []; },\n"
-"    getBoundingClientRect: function () { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; } };\n"
-"}\n"
-"document.body = __element('BODY'); document.head = __element('HEAD'); document.documentElement = __element('HTML');\n"
-"document.cookie = ''; document.referrer = ''; document.readyState = 'complete'; document.location = location;\n"
-"document.createElement = function (n) { return __element(('' + n).toUpperCase()); };\n"
-"document.createTextNode = function (t) { return { nodeType: 3, textContent: t }; };\n"
-"document.removeEventListener = __rien;\n"
-"var innerWidth = 1024, innerHeight = 700, devicePixelRatio = 1;\n"
-"var removeEventListener = __rien;\n"
-"var localStorage = (function () { var d = {}; return { getItem: function (k) { return d[k] === undefined ? null : d[k]; },\n"
-"  setItem: function (k, v) { d[k] = '' + v; }, removeItem: function (k) { delete d[k]; }, clear: function () { d = {}; } }; })();\n"
-"var sessionStorage = localStorage;\n"
-"var performance = { now: function () { return __btos_maintenant(); }, mark: __rien, measure: __rien };\n"
-/* dates : calcul du calendrier (heure de Paris, sans heure d'été) */
-"var Date = function (a, b, c, d, e, f, g) {\n"
-"  var t;\n"
-"  if (a === undefined) t = __btos_maintenant();\n"
-"  else if (b === undefined) t = typeof a === 'number' ? a : (a && a._t !== undefined ? a._t : Date.parse(a));\n"
-"  else t = Date.UTC(a, b, c === undefined ? 1 : c, (d || 0) - 1, e || 0, f || 0, g || 0);\n"
-"  if (!(this instanceof Date)) return new Date().toString();\n"
-"  this._t = t;\n"
-"};\n"
-"Date.now = function () { return __btos_maintenant(); };\n"
-"Date.UTC = function (y, m, d, h, mi, s, ms) {\n"
-"  y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;\n"
-"  var a = m < 2 ? y - 1 : y, ere = Math.floor(a / 400), ae = a - ere * 400;\n"
-"  var mp = (m + 10) % 12, ja = Math.floor((153 * mp + 2) / 5) + (d === undefined ? 1 : d) - 1;\n"
-"  var je = ae * 365 + Math.floor(ae / 4) - Math.floor(ae / 100) + ja;\n"
-"  return (ere * 146097 + je - 719468) * 86400000 + (h || 0) * 3600000 + (mi || 0) * 60000 + (s || 0) * 1000 + (ms || 0);\n"
-"};\n"
-"Date.parse = function (s) {\n"
-"  var p = ('' + s).split('T'), d = p[0].split('-'), h = (p[1] || '').split(':');\n"
-"  if (d.length < 3) return NaN;\n"
-"  return Date.UTC(+d[0], d[1] - 1, +d[2], +(h[0] || 0), +(h[1] || 0), parseInt(h[2] || '0'));\n"
-"};\n"
-"function __civil(t) {\n"
-"  var j = Math.floor(t / 86400000), r = t - j * 86400000, z = j + 719468;\n"
-"  var ere = Math.floor(z / 146097), je = z - ere * 146097;\n"
-"  var ae = Math.floor((je - Math.floor(je / 1460) + Math.floor(je / 36524) - Math.floor(je / 146096)) / 365);\n"
-"  var ja = je - (365 * ae + Math.floor(ae / 4) - Math.floor(ae / 100)), mp = Math.floor((5 * ja + 2) / 153);\n"
-"  var m = mp < 10 ? mp + 3 : mp - 9;\n"
-"  return { a: ae + ere * 400 + (m <= 2 ? 1 : 0), m: m - 1, j: ja - Math.floor((153 * mp + 2) / 5) + 1, sem: (((j + 4) % 7) + 7) % 7,\n"
-"    h: Math.floor(r / 3600000), mi: Math.floor(r / 60000) % 60, s: Math.floor(r / 1000) % 60, ms: r % 1000 };\n"
-"}\n"
-"(function () {\n"
-"  var P = Date.prototype, noms = ['FullYear', 'Month', 'Date', 'Day', 'Hours', 'Minutes', 'Seconds', 'Milliseconds'];\n"
-"  var cles = ['a', 'm', 'j', 'sem', 'h', 'mi', 's', 'ms'];\n"
-"  noms.forEach(function (n, i) {\n"
-"    P['get' + n] = function () { return __civil(this._t + 3600000)[cles[i]]; };\n"
-"    P['getUTC' + n] = function () { return __civil(this._t)[cles[i]]; };\n"
-"  });\n"
-"  P.getTime = P.valueOf = function () { return this._t; };\n"
-"  P.setTime = function (t) { this._t = t; return t; };\n"
-"  P.getTimezoneOffset = function () { return -60; };\n"
-"  P.getYear = function () { return this.getFullYear() - 1900; };\n"
-"  function deux(n) { return n < 10 ? '0' + n : '' + n; }\n"
-"  P.toISOString = P.toJSON = function () { var c = __civil(this._t);\n"
-"    return c.a + '-' + deux(c.m + 1) + '-' + deux(c.j) + 'T' + deux(c.h) + ':' + deux(c.mi) + ':' + deux(c.s) + '.000Z'; };\n"
-"  P.toLocaleDateString = function () { return deux(this.getDate()) + '/' + deux(this.getMonth() + 1) + '/' + this.getFullYear(); };\n"
-"  P.toLocaleTimeString = function () { return deux(this.getHours()) + ':' + deux(this.getMinutes()) + ':' + deux(this.getSeconds()); };\n"
-"  P.toLocaleString = P.toString = function () { return this.toLocaleDateString() + ' ' + this.toLocaleTimeString(); };\n"
-"})();\n"
-/* promesses : les suites s'exécutent après le script, comme les minuteries */
-"var Promise = function (faire) {\n"
-"  var p = this; p._e = 0; p._v = undefined; p._s = [];\n"
-"  function lancer() { var s = p._s; p._s = []; for (var i = 0; i < s.length; i++) s[i](); }\n"
-"  function regler(e, v) {\n"
-"    if (p._e) return;\n"
-"    if (e === 1 && v && typeof v.then === 'function') { v.then(function (x) { regler(1, x); }, function (x) { regler(2, x); }); return; }\n"
-"    p._e = e; p._v = v; setTimeout(lancer, 0);\n"
-"  }\n"
-"  try { faire(function (v) { regler(1, v); }, function (v) { regler(2, v); }); } catch (x) { regler(2, x); }\n"
-"};\n"
-"Promise.prototype.then = function (oui, non) {\n"
-"  var p = this;\n"
-"  return new Promise(function (ok, ko) {\n"
-"    function suite() {\n"
-"      var f = p._e === 1 ? oui : non;\n"
-"      if (typeof f !== 'function') { if (p._e === 1) ok(p._v); else ko(p._v); return; }\n"
-"      try { ok(f(p._v)); } catch (x) { ko(x); }\n"
-"    }\n"
-"    if (p._e) setTimeout(suite, 0); else p._s.push(suite);\n"
-"  });\n"
-"};\n"
-"Promise.prototype['catch'] = function (non) { return this.then(undefined, non); };\n"
-"Promise.prototype['finally'] = function (f) { return this.then(function (v) { f(); return v; }, function (v) { f(); throw v; }); };\n"
-"Promise.resolve = function (v) { return new Promise(function (ok) { ok(v); }); };\n"
-"Promise.reject = function (v) { return new Promise(function (ok, ko) { ko(v); }); };\n"
-"Promise.all = function (t) { return new Promise(function (ok, ko) {\n"
-"  var r = [], reste = t.length; if (!reste) ok(r);\n"
-"  t.forEach(function (x, i) { Promise.resolve(x).then(function (v) { r[i] = v; if (--reste === 0) ok(r); }, ko); });\n"
-"}); };\n"
-"Promise.race = function (t) { return new Promise(function (ok, ko) { t.forEach(function (x) { Promise.resolve(x).then(ok, ko); }); }); };\n"
-/* collections */
-"var Map = function (t) { this._c = []; this._v = []; this.size = 0; if (t) for (var i = 0; i < t.length; i++) this.set(t[i][0], t[i][1]); };\n"
-"Map.prototype.set = function (k, v) { var i = this._c.indexOf(k); if (i < 0) { this._c.push(k); this._v.push(v); this.size++; } else this._v[i] = v; return this; };\n"
-"Map.prototype.get = function (k) { var i = this._c.indexOf(k); return i < 0 ? undefined : this._v[i]; };\n"
-"Map.prototype.has = function (k) { return this._c.indexOf(k) >= 0; };\n"
-"Map.prototype['delete'] = function (k) { var i = this._c.indexOf(k); if (i < 0) return false; this._c.splice(i, 1); this._v.splice(i, 1); this.size--; return true; };\n"
-"Map.prototype.clear = function () { this._c = []; this._v = []; this.size = 0; };\n"
-"Map.prototype.forEach = function (f) { for (var i = 0; i < this._c.length; i++) f(this._v[i], this._c[i], this); };\n"
-"Map.prototype.keys = function () { return this._c.slice(); };\n"
-"Map.prototype.values = function () { return this._v.slice(); };\n"
-"Map.prototype.entries = function () { var r = []; for (var i = 0; i < this._c.length; i++) r.push([this._c[i], this._v[i]]); return r; };\n"
-"var Set = function (t) { this._c = []; this.size = 0; if (t) for (var i = 0; i < t.length; i++) this.add(t[i]); };\n"
-"Set.prototype.add = function (v) { if (this._c.indexOf(v) < 0) { this._c.push(v); this.size++; } return this; };\n"
-"Set.prototype.has = function (v) { return this._c.indexOf(v) >= 0; };\n"
-"Set.prototype['delete'] = function (v) { var i = this._c.indexOf(v); if (i < 0) return false; this._c.splice(i, 1); this.size--; return true; };\n"
-"Set.prototype.clear = function () { this._c = []; this.size = 0; };\n"
-"Set.prototype.forEach = function (f) { for (var i = 0; i < this._c.length; i++) f(this._c[i], this._c[i], this); };\n"
-"Set.prototype.values = function () { return this._c.slice(); };\n"
-"var WeakMap = Map, WeakSet = Set;\n"
-/* divers attendus par les pages : sans effet, mais présents */
-"var Image = function () { var e = __element('IMG'); e.src = ''; return e; };\n"
-"var XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.open = __rien; this.send = __rien; this.setRequestHeader = __rien; this.abort = __rien; this.addEventListener = __rien; };\n"
-"var MutationObserver = function () { this.observe = __rien; this.disconnect = __rien; this.takeRecords = function () { return []; }; };\n"
-"var IntersectionObserver = MutationObserver, ResizeObserver = MutationObserver, PerformanceObserver = MutationObserver;\n"
-"var fetch = function () { return new Promise(function (ok, ko) { ko(new Error('fetch : pas encore disponible')); }); };\n"
-"var requestIdleCallback = function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 0); };\n"
-"var matchMedia = function (q) { return { matches: false, media: q, addListener: __rien, addEventListener: __rien }; };\n"
-"var getComputedStyle = function () { return { getPropertyValue: function () { return ''; } }; };\n"
-"var customElements = { define: __rien, get: function () {}, whenDefined: function () { return Promise.resolve(); } };\n"
-"var HTMLElement = function () {}, Element = function () {}, Node = function () {}, Event = function (t) { this.type = t; };\n"
-"var CustomEvent = Event, history = { pushState: __rien, replaceState: __rien, back: __rien, length: 1 };\n"
-"var screen = { width: 1024, height: 768, availWidth: 1024, availHeight: 700, colorDepth: 24 };\n"
-"navigator.sendBeacon = function () { return true; }; navigator.cookieEnabled = true; navigator.onLine = true; navigator.languages = ['fr-FR', 'fr'];\n"
-"performance.timing = { navigationStart: __btos_maintenant(), responseStart: __btos_maintenant() };\n"
-"performance.getEntriesByType = performance.getEntriesByName = function () { return []; };\n"
-"var Uint8Array = function (n) { var t = []; if (typeof n === 'number') { for (var i = 0; i < n && i < 100000; i++) t.push(0); } else if (n) t = n.slice(); return t; };\n"
-"var Uint16Array = Uint8Array, Uint32Array = Uint8Array, Int32Array = Uint8Array;\n"
-"var Reflect = { get: function (o, k) { return o[k]; }, set: function (o, k, v) { o[k] = v; return true; }, has: function (o, k) { return k in o; },\n"
-"  apply: function (f, t, a) { return f.apply(t, a); }, ownKeys: function (o) { return Object.keys(o); } };\n"
-"Object.getOwnPropertyNames = function (o) { return Object.keys(o); };\n"
-"Object.getOwnPropertyDescriptor = function (o, k) { if (o === null || o === undefined || !(k in o)) return undefined; return { value: o[k], writable: true, enumerable: true, configurable: true }; };\n"
-"var escape = function (s) { return encodeURIComponent(s); }, unescape = function (s) { return decodeURIComponent(s); };\n";
+#include "js_prelude.h"
 
 js_t *js_new(size_t arena, const js_host_t *host) {
     js_t *j = kmalloc(sizeof *j);
@@ -2896,6 +3333,7 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     j->num_proto = mkobj(j, j->obj_proto);
     j->global = mkenv(j, 0, true);
     j->timers = mkarr(j);
+    j->micro = mkarr(j);
 
     defn(j, j->obj_proto, "hasOwnProperty", o_hasown);
     defn(j, j->obj_proto, "toString", o_tostring);
@@ -2956,7 +3394,7 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     defg(j, "isNaN", g_isNaN); defg(j, "isFinite", g_isFinite);
     defg(j, "alert", g_alert);
     defg(j, "setTimeout", g_timeout); defg(j, "setInterval", g_timeout); defg(j, "requestAnimationFrame", g_timeout);
-    defg(j, "clearTimeout", d_noop); defg(j, "clearInterval", d_noop);
+    defg(j, "clearTimeout", g_annuler); defg(j, "clearInterval", g_annuler); defg(j, "cancelAnimationFrame", g_annuler);
     declare(j, j->global, cstr(j, "NaN"), num(0.0 / 0.0), true);
     declare(j, j->global, cstr(j, "null"), NUL, true);
     declare(j, j->global, cstr(j, "true"), boolv(1), true);
@@ -2974,17 +3412,25 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     defn_op(j, fobj, "keys", o_keys, 0); defn_op(j, fobj, "values", o_keys, 1); defn_op(j, fobj, "entries", o_keys, 2);
     defn(j, fobj, "assign", o_assign); defn(j, fobj, "create", o_create); defn(j, fobj, "freeze", o_freeze); defn(j, fobj, "seal", o_freeze);
     defn(j, fobj, "getPrototypeOf", o_getproto); defn(j, fobj, "setPrototypeOf", o_setproto); defn(j, fobj, "defineProperty", o_defprop);
-    jobj *ffun = mknative(j, d_noop); setc(j, ffun, "prototype", objv(j->fun_proto)); declare(j, j->global, cstr(j, "Function"), objv(ffun), false);
-    static const char *errs[] = { "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", 0 };
+    jobj *ffun = mknative(j, g_Function); setc(j, ffun, "prototype", objv(j->fun_proto)); declare(j, j->global, cstr(j, "Function"), objv(ffun), false);
+    static const char *errs[] = { "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", 0 };
+    jobj *erreur_mere = 0;
     for (int i = 0; errs[i]; i++) {
         jobj *fe = mknative(j, g_error); fe->data[0] = strv(cstr(j, errs[i]));
-        jobj *pr = mkobj(j, j->obj_proto); setc(j, pr, "name", strv(cstr(j, errs[i]))); setc(j, fe, "prototype", objv(pr));
+        jobj *pr = mkobj(j, erreur_mere ? erreur_mere : j->obj_proto);
+        if (!erreur_mere) { erreur_mere = pr; setc(j, pr, "message", strv(cstr(j, ""))); }
+        setc(j, pr, "name", strv(cstr(j, errs[i]))); setc(j, pr, "constructor", objv(fe)); setc(j, fe, "prototype", objv(pr));
         setc(j, fe, "name", strv(cstr(j, errs[i])));
         declare(j, j->global, cstr(j, errs[i]), objv(fe), false);
     }
-    jobj *sym = mknative(j, g_String); declare(j, j->global, cstr(j, "Symbol"), objv(sym), false);
-    setc(j, sym, "iterator", strv(cstr(j, "@@iterator")));
-    setc(j, sym, "asyncIterator", strv(cstr(j, "@@asyncIterator")));
+    jobj *sym = mknative(j, g_Symbol); declare(j, j->global, cstr(j, "Symbol"), objv(sym), false);
+    setc(j, sym, "iterator", strv(cstr(j, "\001@@iterator")));
+    setc(j, sym, "asyncIterator", strv(cstr(j, "\001@@asyncIterator")));
+    defn_op(j, sym, "for", g_Symbol, 1);
+    j->gen_proto = mkobj(j, j->obj_proto);
+    defn_op(j, j->gen_proto, "next", gen_methode, 0);
+    defn_op(j, j->gen_proto, "return", gen_methode, 1);
+    defn_op(j, j->gen_proto, "throw", gen_methode, 2);
     jobj *date = mknative(j, g_now); declare(j, j->global, cstr(j, "Date"), objv(date), false);
     defn(j, date, "now", g_now);
 
@@ -3005,6 +3451,14 @@ js_t *js_new(size_t arena, const js_host_t *host) {
     declare(j, j->global, cstr(j, "globalThis"), objv(win), false);
     declare(j, j->global, cstr(j, "self"), objv(win), false);
     defg(j, "__btos_maintenant", g_now);
+    defg(j, "eval", g_eval);
+    defg(j, "__micro", g_micro);
+    defg(j, "Proxy", g_Proxy);
+    defn_op(j, fs, "fromCharCode", g_fromCharCode, 0);
+    defn_op(j, fs, "fromCodePoint", g_fromCharCode, 1);
+    defn(j, j->str_proto, "codePointAt", s_codePointAt);
+    defn(j, j->obj_proto, "__classe", o_classe);
+    declare(j, j->global, cstr(j, "__generateur"), objv(j->gen_proto), false);
     j->window = win;
     j->jmp_ok = false;
     {   /* ce qu'un navigateur fournit et que les pages attendent, écrit en JavaScript */
@@ -3023,15 +3477,59 @@ void js_free(js_t *j) { if (j) { kfree(j->arena); kfree(j); } }
 int js_steps(js_t *j) { return j->steps; }
 void js_set_limit(js_t *j, int steps) { j->max_steps = steps; }
 
+/* analyse puis exécute un texte dans la portée donnée ; la valeur est celle de la dernière expression */
+static val evaluer_texte(js_t *j, jstr *src, env *e) {
+    void *avant[5];
+    bool sans_in = no_in_flag;
+    memcpy(avant, j->jmp, sizeof avant);
+    if (__builtin_setjmp(j->jmp)) {                          /* erreur de syntaxe : une exception comme les autres */
+        memcpy(j->jmp, avant, sizeof avant);
+        no_in_flag = sans_in;
+        if (strncmp(j->err, "Erreur de syntaxe", 17)) fatal(j, 0);
+        char m[160];
+        snprintf(m, sizeof m, "%s", j->err);
+        j->err[0] = 0;
+        throw_err(j, "SyntaxError", m);
+    }
+    parser_t P; memset(&P, 0, sizeof P); P.j = j;
+    P.L.src = src->d; P.L.len = src->len; P.L.line = 1;
+    no_in_flag = false;
+    next(j, &P.L);
+    node *prog = mk(&P, S_BLOCK);
+    while (P.L.kind != K_EOF) push(&P, prog, statement(&P));
+    memcpy(j->jmp, avant, sizeof avant);
+    no_in_flag = sans_in;
+    hisser_var(j, prog, func_env(e));
+    hoist(j, prog, e);
+    val r = UNDEF;
+    for (int i = 0; i < prog->n; i++) if (exec(j, prog->list[i], e, &r) == C_RETURN) break;
+    return r;
+}
+static val g_eval(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    if (!n) return UNDEF;
+    return a[0].t == T_STR ? evaluer_texte(j, a[0].s, j->global) : a[0];
+}
+/* new Function("a", "b", "return a*b") */
+static val g_Function(js_t *j, val self, val *a, int n, jobj *fn) {
+    (void)self; (void)fn;
+    jstr *t = cstr(j, "(function anonymous(");
+    for (int i = 0; i + 1 < n; i++) { if (i) t = concat(j, t, cstr(j, ",")); t = concat(j, t, to_str(j, a[i])); }
+    t = concat(j, t, cstr(j, "\n){\n"));
+    if (n) t = concat(j, t, to_str(j, a[n - 1]));
+    return evaluer_texte(j, concat(j, t, cstr(j, "\n})")), j->global);
+}
+
 bool js_run(js_t *j, const char *src, int len, char *result, int rmax, char *err, int emax) {
     if (result && rmax) result[0] = 0;
     if (err && emax) err[0] = 0;
     if (!j->global) { if (err) snprintf(err, emax, "mémoire insuffisante pour JavaScript"); return false; }
-    j->err[0] = 0; j->steps = 0; j->depth = 0; j->catch_jmp = 0;
+    j->err[0] = 0; j->steps = 0; j->depth = 0; j->catch_jmp = 0; j->coro = 0; j->label = 0;
     size_t mark = j->used; (void)mark;
     j->jmp_ok = true;
     if (__builtin_setjmp(j->jmp)) {
         j->jmp_ok = false;
+        j->coro = 0; j->catch_jmp = 0;
         if (err) snprintf(err, emax, "%s", j->err[0] ? j->err : "erreur interne");
         return false;
     }
@@ -3049,8 +3547,7 @@ bool js_run(js_t *j, const char *src, int len, char *result, int rmax, char *err
         if (prog->list[i]->type == S_EXPR) last = r;
         if (c == C_RETURN) break;
     }
-    for (int i = 0; i < j->timers->len && i < 1000; i++) { val f = j->timers->items[i]; call(j, f, UNDEF, 0, 0); }
-    j->timers->len = 0;
+    boucle_evenements(j);
     if (result && rmax) {
         int cap = 256, l = 0; char *b = kmalloc(cap); b[0] = 0;
         inspect(j, last, &b, &l, &cap, 0, false);
