@@ -490,6 +490,12 @@ XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_REC
     if (this.__a) setTimeout(faire, 0); else faire();
   };
 })(XMLHttpRequest.prototype);
+function __saisir(el, v) {
+  if (el.value === v) return;
+  el.__v = v; el.__a.value = v;
+  if (el.tagName === 'TEXTAREA') { while (el.childNodes.length) __detacher(el.childNodes[0]); __inserer(el, document.createTextNode(v), null); }
+  ['input', 'change'].forEach(function (t) { var ev = new Event(t, { bubbles: true }); ev.target = el; __distribuer.call(el, ev); });
+}
 // installe l'arbre lu dans le document : il faut toujours un <html>, un <head> et un <body>
 function __installer(f, adresse) {
   var racine = null, i, l = f.childNodes;

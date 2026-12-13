@@ -238,6 +238,12 @@ static void dom_ecrire(dom_texte_t *t, jobj *n, bool dedans, bool affichage, boo
             dom_echappe(t, a.o->props[i].v.s, true);
             dom_ajoute(t, "\"", 1);
         }
+        if (t->clics && j->dom_cases->len < 200 && (!strcmp(nom, "input") || !strcmp(nom, "textarea"))) {
+            char x[32];
+            int l = snprintf(x, sizeof x, " data-btchamp=\"%d\"", j->dom_cases->len);
+            dom_ajoute(t, x, l);
+            arr_push(j, j->dom_cases, objv(n));
+        }
         /* un élément qui réagit au clic est numéroté : le navigateur en fera une zone cliquable */
         if (t->clics && j->dom_clics->len < 1500) {
             bool cliquable = dom_ecoute_clic(j, n) || (a.t == T_OBJ && own(a.o, cstr(j, "onclick"))) || dom_champ(j, n, "onclick").t == T_OBJ ||
@@ -383,6 +389,7 @@ bool js_dom_charger(js_t *j, const char *html, int len, const char *url) {
     j->catch_jmp = 0;
     strncpy(j->dom_url, url ? url : "", sizeof j->dom_url - 1);
     j->dom_clics = mkarr(j);
+    j->dom_cases = mkarr(j);
     jobj *fragment = dom_element(j, dom_proto(j, "Element"), "fragment");
     j->dom_scripts = mkarr(j);
     j->dom_noeuds = 0;
@@ -421,6 +428,7 @@ void js_dom_ecrit(js_t *j, const char *html, int len) {
 static void dom_preparer_clics(js_t *j) {
     val d = dom_global(j, "document"), w = dom_global(j, "window");
     j->dom_clics->len = 0;
+    j->dom_cases->len = 0;
     j->dom_delegue = w.t == T_OBJ && dom_ecoute_clic(j, w.o);
     if (d.t != T_OBJ) return;
     jobj *cibles[3] = { d.o, 0, 0 };
@@ -455,6 +463,16 @@ char *js_dom_fin(js_t *j, int *len) {
     if (!truthy(dom_global(j, "__sale")) && !j->dom_clics->len) { kfree(h); return 0; }
     *len = n;
     return h;
+}
+void js_dom_saisie(js_t *j, int n, const char *texte) {
+    if (!j->dom_cases || n < 0 || n >= j->dom_cases->len) return;
+    j->jmp_ok = true;
+    if (__builtin_setjmp(j->jmp)) { j->jmp_ok = false; j->catch_jmp = 0; return; }
+    j->catch_jmp = 0; j->steps = 0; j->depth = 0; j->coro = 0;
+    val a[2] = { j->dom_cases->items[n], strv(mkstr(j, texte, strlen(texte))) };
+    appel_protege_args(j, dom_global(j, "__saisir"), a, 2);
+    boucle_evenements(j);
+    j->jmp_ok = false;
 }
 int js_dom_cliquables(js_t *j) { return j->dom_clics ? j->dom_clics->len : 0; }
 int js_dom_clic(js_t *j, int n) {

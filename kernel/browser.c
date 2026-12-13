@@ -36,7 +36,7 @@ typedef struct ytpage ytpage_t;              /* vue YouTube (voir plus bas) */
 /* formulaires : les cases gardent ce qui a été tapé quand la page est remise en forme */
 #define MAX_CHAMPS 96
 #define MAX_FORMS 16
-typedef struct { char nom[64], val[256], aide[80]; int8_t form; uint8_t cache, secret; } champ_t;
+typedef struct { char nom[64], val[256], aide[80]; int8_t form; uint8_t cache, secret; int16_t js; } champ_t;     /* js : numéro pour les scripts, ou -1 */
 typedef struct { char action[400]; bool post; } formulaire_t;
 
 struct browser {
@@ -568,6 +568,9 @@ static void poser_champ(lay_t *L, const char *tag, int tlen, const char *type, i
         c->cache = !strnicmp(type, "hidden", 7);
         c->secret = !strnicmp(type, "password", 9);
         c->form = L->form;
+        char num[8];
+        c->js = -1;
+        if (attr(tag, tlen, "data-btchamp", num, sizeof num)) { int v = 0; for (char *p = num; *p >= '0' && *p <= '9'; p++) v = v * 10 + *p - '0'; c->js = v; }
         b->nchamps = i + 1;
     }
     if (c->cache) return;
@@ -1360,6 +1363,7 @@ static void sp_charger(void *p) { dom_appel_t *a = p; a->ok = js_dom_charger(a->
 static void sp_ecrit(void *p) { dom_appel_t *a = p; js_dom_ecrit(a->js, a->s, a->len); }
 static void sp_fin(void *p) { dom_appel_t *a = p; a->r = js_dom_fin(a->js, &a->n); }
 static void sp_clic(void *p) { dom_appel_t *a = p; a->n = js_dom_clic(a->js, a->len); }
+static void sp_saisie(void *p) { dom_appel_t *a = p; js_dom_saisie(a->js, a->len, a->s); }
 static void sp_html(void *p) { dom_appel_t *a = p; a->r = js_dom_html(a->js, &a->n); }
 static void page_actualiser(browser_t *b);
 
@@ -2572,6 +2576,8 @@ static void page_actualiser(browser_t *b) {
     b->html_len = a.n;
     kfree(a.r);
     b->laid_w = 0;
+    b->nchamps = 0;
+    b->champ_actif = -1;
     b->hover_link = -1;
     wm_dirty();
 }
@@ -2786,6 +2792,11 @@ void page_clic(browser_t *b, rect_t plein, int x, int y) {
             if (vivant && vivant_b == b && !b->loading && !vivant_occupe && !vivant_a_jeter) {
                 dom_appel_t a = { vivant, 0, n, 0, false, 0, 0 };
                 vivant_occupe = true;
+                for (int i = 0; i < b->nchamps && !vivant_a_jeter; i++) {      /* les scripts voient ce qui a été tapé */
+                    if (b->champs[i].js < 0 || b->champs[i].cache) continue;
+                    dom_appel_t s = { vivant, b->champs[i].val, b->champs[i].js, 0, false, 0, 0 };
+                    kjs_sur_pile(sp_saisie, &s);
+                }
                 kjs_sur_pile(sp_clic, &a);
                 vivant_occupe = false;
                 if (vivant_a_jeter) { vivant_liberer(); return; }      /* l'onglet a été fermé ou a changé de page */

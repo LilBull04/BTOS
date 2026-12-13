@@ -61,6 +61,7 @@ struct js {
     bool differer;                          /* page web : les minuteries attendent la fin des scripts */
     jobj *dom_scripts; int dom_noeuds;
     jobj *dom_clics; bool dom_delegue;      /* éléments cliquables ; un écouteur général est posé */
+    jobj *dom_cases;                        /* cases de saisie, numérotées comme dans le HTML rendu */
     char dom_url[512];
     jstr *noms[2048];                       /* noms déjà rencontrés : un seul exemplaire de chacun */
     jobj *obj_proto, *arr_proto, *fun_proto, *str_proto, *num_proto;

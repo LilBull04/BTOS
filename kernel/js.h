@@ -40,4 +40,5 @@ char *js_dom_fin(js_t *j, int *len);                        /* à libérer avec 
 int   js_dom_cliquables(js_t *j);                           /* combien d'éléments réagissent au clic */
 int   js_dom_clic(js_t *j, int n);                          /* 1 : action par défaut refusée ; 2 : page modifiée */
 char *js_dom_html(js_t *j, int *len);                       /* la page telle qu'elle est maintenant */
+void  js_dom_saisie(js_t *j, int n, const char *texte);     /* ce que l'utilisateur a tapé dans la case data-btchamp="n" */
 const char *js_dom_adresse(js_t *j);                        /* nouvelle adresse demandée par un script, ou NULL */
