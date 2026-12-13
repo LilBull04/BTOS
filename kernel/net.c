@@ -666,7 +666,7 @@ static bool http_get_slot(const char *host, uint16_t port, const char *path, boo
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }
     if (https && !tls_handshake(host, r->error, sizeof r->error)) { tcp_close(); return false; }
-    char req[1400], cookie[300] = "", hostport[280];
+    char req[3200], cookie[300] = "", hostport[280];
     /* l'en-tête Host porte le port s'il n'est pas celui par défaut (la passerelle s'en sert pour ses liens) */
     if (port != (https ? 443 : 80)) snprintf(hostport, sizeof hostport, "%s:%u", host, port);
     else snprintf(hostport, sizeof hostport, "%s", host);

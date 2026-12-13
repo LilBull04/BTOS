@@ -653,7 +653,12 @@ static bool plein_devant(void) {
     for (window_t *t = windows; t; t = t->next) if (!t->minimized && !t->closed) d = t;
     return d && plein(d);
 }
-static bool dock_peut_rentrer(void) { return P.masquer || plein_devant(); }
+/* sur le bureau, la barre reste ; dès qu'une fenêtre est ouverte, elle rentre (masquage automatique) */
+static bool fenetre_ouverte(void) {
+    for (window_t *t = windows; t; t = t->next) if (!t->minimized && !t->closed) return true;
+    return false;
+}
+static bool dock_peut_rentrer(void) { return (P.masquer && fenetre_ouverte()) || plein_devant(); }
 
 /* fait avancer le glissement du dock vers sa place */
 static void dock_animer(void) {

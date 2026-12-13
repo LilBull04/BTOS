@@ -12,7 +12,7 @@ typedef struct {
     bool h24;               /* horloge sur 24 heures */
     bool nuit;              /* moins de bleu */
     bool widgets;           /* horloge, agenda et mémoire posés sur le bureau */
-    int moteur;             /* recherche de BTNav : 0 DuckDuckGo, 1 FrogFind, 2 Wikipédia */
+    int moteur;             /* recherche de BTNav : 0 Bing, 1 Brave, 2 Wikipédia */
     int epingles;           /* applications gardées dans le dock (un bit par application) */
     bool auto_theme;        /* sombre de 19 h à 7 h */
     bool auto_nuit;         /* mode nuit de 21 h à 7 h */

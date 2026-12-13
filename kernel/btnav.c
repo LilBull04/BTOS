@@ -29,7 +29,7 @@ static const struct { const char *nom, *url, *lettre; uint32_t fond; } SITES[] =
     { "GitHub",     "https://github.com",                "G", RGB(36, 41, 47) },
     { "Actualités", "https://www.lemonde.fr",            "A", RGB(31, 157, 99) },
     { "Debian",     "https://www.debian.org",            "D", RGB(194, 24, 91) },
-    { "DuckDuckGo", "https://lite.duckduckgo.com/lite/", "D", RGB(226, 100, 31) },
+    { "Bing", "https://www.bing.com/", "B", RGB(0, 130, 114) },
     { "FrogFind",   "http://frogfind.com",               "F", RGB(123, 79, 208) },
     { "CERN 1991",  "http://info.cern.ch/hypertext/WWW/TheProject.html", "C", RGB(178, 135, 4) },
 };
@@ -100,7 +100,7 @@ typedef struct coque {
     browser_t *onglet[MAX_ONGLETS]; int n;
     int vu[2], actif;                  /* onglet montré à gauche et à droite ; côté qui a la main */
     bool deux, concentre;
-    char addr[512]; int addr_n; bool addr_saisie, addr_neuve;
+    char addr[2048]; int addr_n; bool addr_saisie, addr_neuve;
     char quete[200]; int quete_n;      /* recherche tapée sur l'accueil */
     zone_t zone[MAX_ZONES]; int nzones;
     zone_t survol;
@@ -599,7 +599,7 @@ static int vue_parametres(coque_t *c, surface_t *s, rect_t r, int y0, int cote) 
     k = (rect_t){ x, y, l, 78 };
     fill_round(s, k.x, k.y, k.w, k.h, 14, TH->carte);
     draw_text(s, font_ui, k.x + 16, k.y + 12, "Moteur de recherche (le navigateur reste BTNav)", TH->texte);
-    static const char *moteurs[3] = { "DuckDuckGo", "FrogFind", "Wikipédia" };
+    static const char *moteurs[3] = { "Bing", "Brave", "Wikipédia" };
     int lm = (l - 32 - 12) / 3; if (lm > 130) lm = 130;
     for (int i = 0; i < 3; i++) {
         rect_t p = { k.x + 16 + i * (lm + 6), k.y + 38, lm, 30 };
@@ -739,7 +739,7 @@ static void peindre(window_t *w, surface_t *s, rect_t cl) {
 
 /* ================================================================ actions */
 static void aller(coque_t *c, const char *u) {
-    char v[512]; strncpy(v, u, sizeof v - 1); v[sizeof v - 1] = 0;   /* u peut pointer dans une liste qui va bouger */
+    char v[2048]; strncpy(v, u, sizeof v - 1); v[sizeof v - 1] = 0;   /* u peut pointer dans une liste qui va bouger */
     c->addr_saisie = false;
     c->quete_n = 0; c->quete[0] = 0;
     page_naviguer(courant(c), v, true);
@@ -862,7 +862,7 @@ static void souris(window_t *w, int ev, int x, int y) {
     case A_BARRE: if (c->concentre) c->concentre = false; else { R.compact = !R.compact; enregistrer(); } break;
     case A_PREC: page_historique(b, -1); break;
     case A_SUIV: page_historique(b, 1); break;
-    case A_RECHARGER: { char u[512]; strncpy(u, page_url(b), sizeof u); page_naviguer(b, u, false); break; }
+    case A_RECHARGER: { char u[2048]; strncpy(u, page_url(b), sizeof u); page_naviguer(b, u, false); break; }
     case A_ACCUEIL: aller(c, HOME); break;
     case A_ADRESSE: saisir_adresse(c); break;
     case A_ETOILE: {

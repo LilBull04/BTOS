@@ -8,6 +8,7 @@
 #include "png.h"
 #include "js.h"
 #include "jsrun.h"
+#include "recherche.h"
 #include "vfs.h"
 #include "video.h"
 #include "css.h"
@@ -28,7 +29,7 @@ enum { RF_NOUL = 1 };                         /* lien sans soulignement (text-de
 
 /* image d'une page : chargée après le texte */
 enum { IMG_WAIT, IMG_OK, IMG_FAIL };
-typedef struct { char url[512]; int state; int nw, nh; uint32_t *px; } img_t;
+typedef struct { char url[1024]; int state; int nw, nh; uint32_t *px; } img_t;
 #define MAX_IMGS 48
 
 typedef struct ytpage ytpage_t;              /* vue YouTube (voir plus bas) */
@@ -37,13 +38,14 @@ typedef struct ytpage ytpage_t;              /* vue YouTube (voir plus bas) */
 #define MAX_CHAMPS 96
 #define MAX_FORMS 16
 typedef struct { char nom[64], val[256], aide[80]; int8_t form; uint8_t cache, secret; int16_t js; } champ_t;     /* js : numéro pour les scripts, ou -1 */
-typedef struct { char action[400]; bool post; } formulaire_t;
+typedef struct { char action[1024]; bool post; } formulaire_t;
+#define URL_MAX 2048                       /* les liens publicitaires et de suivi sont très longs */
 
 struct browser {
     window_t *w;
     bool mort, lecture, interne, images_reste;   /* onglet fermé ; mode lecture ; page btos: dessinée par btnav.c */
     int largeur;                           /* largeur à laquelle la page est affichée */
-    char url[512], title[128];
+    char url[URL_MAX], title[128];
     char *html; int html_len;
     /* mise en page */
     run_t *runs; int nruns, cap_runs;
@@ -51,15 +53,15 @@ struct browser {
     char **links; int nlinks, cap_links;
     int doc_h, laid_w, scroll;
     /* interface */
-    char addr[512]; int addr_len; bool addr_focus, addr_fresh;
-    char hist[32][512]; int nhist, pos;
+    char addr[URL_MAX]; int addr_len; bool addr_focus, addr_fresh;
+    char hist[32][URL_MAX]; int nhist, pos;
     int hover_link;
     bool loading, secure;
     img_t imgs[MAX_IMGS]; int nimgs;
-    bool img_loading, pending_push; char pending[512]; int gen;
+    bool img_loading, pending_push; char pending[URL_MAX]; int gen;
     char js_status[200];
     char status[160];
-    video_t *vid; char vsrc[512];         /* lecteur de la balise <video> (un seul par page) */
+    video_t *vid; char vsrc[1024];         /* lecteur de la balise <video> (un seul par page) */
     ytpage_t *yt;                          /* page YouTube dessinée par BTOS (sinon nul) */
     css_sheet_t *css;                      /* feuilles de style de la page (sinon : feuille par défaut) */
     uint32_t page_bg;                      /* fond de <body> (0 = blanc) */
@@ -71,6 +73,11 @@ struct browser {
 };
 
 static void navigate(browser_t *b, const char *input, bool push);
+static const char *moteur_adresse(void) {
+    static const char *const moteurs[3] = { "https://www.bing.com/search?q=%s&setlang=fr&cc=FR", "https://search.brave.com/search?q=%s",
+                                            "https://fr.wikipedia.org/w/index.php?search=%s" };
+    return moteurs[P.moteur >= 0 && P.moteur < 3 ? P.moteur : 0];
+}
 
 static const font_t *fnt(int f) {
     switch (f) { case F_BOLD: return font_bold; case F_H1: return font_big; case F_H2: return font_h2; case F_MONO: return font_mono; }
@@ -104,22 +111,22 @@ static bool url_split(const char *url, char *host, int *port, char *path, bool *
     host[i] = 0;
     *port = *https ? 443 : 80;
     if (*p == ':') { p++; *port = 0; while (*p >= '0' && *p <= '9') *port = *port * 10 + *p++ - '0'; }
-    if (*p == '/') strncpy(path, p, 400);
-    else snprintf(path, 400, "/%s", p);
+    if (*p == '/') strncpy(path, p, URL_MAX);
+    else snprintf(path, URL_MAX, "/%s", p);
     for (char *c = path; *c; c++) if (*c == '#') { *c = 0; break; }
     return host[0] != 0;
 }
 
-static void normalize_path(char *url) {
+static void normalize_path(char *url, int max) {
     char *start = strstr(url, "://");
     if (!start) return;
     char *path = start + 3;
     while (*path && *path != '/') path++;
     if (!*path) return;
-    char out[512]; int n = 0;
+    char out[URL_MAX]; int n = 0;
     char *q = path; char *query = 0;
     for (char *c = path; *c; c++) if (*c == '?') { query = c; break; }
-    while (*q && q != query && n < 500) {
+    while (*q && q != query && n < URL_MAX - 12) {
         if (q[0] == '/' && q[1] == '.' && q[2] == '.' && (q[3] == '/' || q[3] == 0 || q + 3 == query)) {
             while (n > 0 && out[n - 1] != '/') n--;
             if (n > 0) n--;
@@ -131,9 +138,9 @@ static void normalize_path(char *url) {
     }
     if (!n) out[n++] = '/';
     out[n] = 0;
-    char tail[512] = "";
+    char tail[URL_MAX] = "";
     if (query) strncpy(tail, query, sizeof tail);
-    snprintf(path, 512 - (path - url), "%s%s", out, tail);
+    snprintf(path, max - (path - url), "%s%s", out, tail);
 }
 
 static bool url_resolve(const char *base, const char *href, char *out, int max) {
@@ -154,7 +161,7 @@ static bool url_resolve(const char *base, const char *href, char *out, int max) 
         if (slash == he && *he != '/') snprintf(out, max, "%.*s/%s", (int)(he - base), base, href);
         else snprintf(out, max, "%.*s/%s", (int)(slash - base), base, href);
     }
-    normalize_path(out);
+    normalize_path(out, max);
     return true;
 }
 
@@ -389,7 +396,7 @@ static bool is(const char *name, const char *t) { return !stricmp(name, t); }
 
 static bool url_resolve(const char *base, const char *href, char *out, int max);
 static int img_register(browser_t *b, const char *src) {
-    char u[512];
+    char u[URL_MAX];
     if (!url_resolve(b->url, src, u, sizeof u)) return -1;
     for (int i = 0; i < b->nimgs; i++) if (!strcmp(b->imgs[i].url, u)) return i;
     if (b->nimgs >= MAX_IMGS) return -1;
@@ -820,7 +827,7 @@ static void layout(browser_t *b, int width) {
                 continue;
             }
             if (is(name, "img")) {
-                char alt[120] = "", src[480] = "", ws[12] = "", hs[12] = "";
+                char alt[120] = "", src[URL_MAX] = "", ws[12] = "", hs[12] = "";
                 attr(tag, tlen, "alt", alt, sizeof alt);
                 attr(tag, tlen, "src", src, sizeof src);
                 attr(tag, tlen, "width", ws, sizeof ws);
@@ -1008,7 +1015,7 @@ static void layout(browser_t *b, int width) {
             if (st.color_set) L.link_css = true;
             char clic[12];
             if (attr(tag, tlen, "data-btclic", clic, sizeof clic) && b->nlinks < 4000) {     /* la page écoute ce clic */
-                char cible[520], href[480] = "";
+                char cible[URL_MAX + 40], href[URL_MAX] = "";
                 if (is(name, "a")) attr(tag, tlen, "href", href, sizeof href);
                 else if (is(name, "button") && L.form >= 0) {
                     char ty[12] = "";
@@ -1026,7 +1033,7 @@ static void layout(browser_t *b, int width) {
             if (is(name, "a")) {
                 /* deux liens qui se suivent : les sites les séparent avec du CSS, on met un espace */
                 if (b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
-                char href[480];
+                char href[URL_MAX];
                 if (attr(tag, tlen, "href", href, sizeof href) && b->nlinks < 4000) {
                     L.link = lien_ajouter(b, href);
                     L.link_css = st.color_set;
@@ -1045,7 +1052,7 @@ static void layout(browser_t *b, int width) {
                 }
             }
             if (is(name, "video")) {                     /* lecteur vidéo (flux BTV1 de la passerelle du PC) */
-                char src[480] = "", ws[12] = "", hs[12] = "", ds[12] = "";
+                char src[URL_MAX] = "", ws[12] = "", hs[12] = "", ds[12] = "";
                 attr(tag, tlen, "src", src, sizeof src);
                 attr(tag, tlen, "width", ws, sizeof ws);
                 attr(tag, tlen, "height", hs, sizeof hs);
@@ -1058,7 +1065,7 @@ static void layout(browser_t *b, int width) {
                 if (dh <= 0) dh = dw * 9 / 16;
                 int maxw = L.right - L.left - L.indent;
                 if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
-                char full[512];
+                char full[URL_MAX];
                 if (src[0] && url_resolve(b->url, src, full, sizeof full) && starts(full, "http://")) {
                     if (!b->vid || strcmp(b->vsrc, full)) {
                         if (b->vid) video_close(b->vid);
@@ -1106,6 +1113,7 @@ static void layout(browser_t *b, int width) {
 /* ================================================================ chargement */
 /* ================================================================ pages qui exigent JavaScript */
 /* longueur approximative du texte visible et nombre de scripts */
+static bool page_a_du_texte(const char *h, int len);
 static void page_stats(const char *h, int len, int *text, int *scripts) {
     *text = 0; *scripts = 0;
     for (int i = 0; i < len; i++) {
@@ -1125,6 +1133,11 @@ static void page_stats(const char *h, int len, int *text, int *scripts) {
         }
         while (i < len && h[i] != '>') i++;
     }
+}
+static bool page_a_du_texte(const char *h, int len) {
+    int texte, scripts;
+    page_stats(h, len, &texte, &scripts);
+    return texte >= 40;
 }
 
 /* Cherche <meta http-equiv="refresh" content="N;url=..."> : renvoie l'URL cible (navigateur sans JavaScript) */
@@ -1167,7 +1180,7 @@ static char *js_banner(const char *host, const char *html, int len, int *outlen)
     if (strstr(host, "google."))
         n += snprintf(ban + n, sizeof ban - n,
             "<li>Pour chercher sur le web, tapez vos mots-clés dans la barre d'adresse : "
-            "BTOS utilise <a href=\"https://lite.duckduckgo.com/lite/\">DuckDuckGo Lite</a>, qui fonctionne sans JavaScript.</li>");
+            "Les recherches passent par <a href=\"https://www.bing.com/\">Bing</a>.</li>");
     if (strstr(host, "youtube.") || strstr(host, "youtu.be"))
         n += snprintf(ban + n, sizeof ban - n,
             "<li>Pour parcourir les vidéos sans JavaScript, essayez une interface alternative à YouTube (service externe "
@@ -1253,7 +1266,7 @@ typedef struct {
     char *out; int olen, ocap;         /* sortie de document.write du script courant */
     mutation_t mut[32]; int nmut;
     char title[128]; bool title_set;
-    char base[512]; int requetes;           /* adresse de la page, et lectures déjà faites par ses scripts */
+    char base[URL_MAX]; int requetes;           /* adresse de la page, et lectures déjà faites par ses scripts */
 } page_ctx_t;
 static void vider_contexte(struct page_ctx *p) { page_ctx_t *c = (page_ctx_t *)p; if (c->out) kfree(c->out); kfree(c); }
 
@@ -1268,7 +1281,7 @@ static const char *domaine(const char *h) {
 /* fetch() et XMLHttpRequest des pages : même site seulement, jamais de https vers http, une trentaine au plus */
 static char *pg_requete(void *ud, const char *url, int *len, int *status, char *type, int tmax) {
     page_ctx_t *pc = ud;
-    char host[256], path[400], host0[256], path0[400];
+    char host[256], path[URL_MAX], host0[256], path0[URL_MAX];
     int port, port0;
     bool https, https0;
     if (++pc->requetes > 30) return 0;
@@ -1387,7 +1400,7 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         if (html[i] != '<' || strnicmp(html + i, "<script", 7) || ((html[i + 7] | 32) >= 'a' && (html[i + 7] | 32) <= 'z')) continue;
         int te = i; while (te < len && html[te] != '>') te++;
         if (te >= len) break;
-        char type[48] = "", src[480] = "";
+        char type[48] = "", src[URL_MAX] = "";
         attr(html + i + 7, te - i - 7, "type", type, sizeof type);
         attr(html + i + 7, te - i - 7, "src", src, sizeof src);
         scripts_vus++;
@@ -1408,7 +1421,7 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         const char *code = html + te + 1; int clen = ce - te - 1;
         uint8_t *dl = 0;
         if (src[0]) {                                     /* script externe : seulement s'il est raisonnable */
-            char u[512], host[256], path[400]; int port; bool https;
+            char u[URL_MAX], host[256], path[URL_MAX]; int port; bool https;
             if (ext >= 6 || !url_resolve(b->url, src, u, sizeof u) || !url_split(u, host, &port, path, &https)) { i = end - 1; continue; }
             ext++;
             snprintf(b->status, sizeof b->status, "Chargement d'un script (%s)...", host);
@@ -2021,7 +2034,7 @@ static bool yt_click(window_t *w, browser_t *b, rect_t pr, int x, int y) {
         ythit_t *h = &yp->hits[i];
         if ((h->r.y < 0) != in_hdr) continue;
         if (rx < h->r.x || rx >= h->r.x + h->r.w || ry < h->r.y || ry >= h->r.y + h->r.h) continue;
-        char u[512];
+        char u[URL_MAX];
         switch (h->kind) {
         case H_PLAYER: if (b->vid) video_click(b->vid, rx - h->r.x, ry - h->r.y, h->r.w, h->r.h); return true;
         case H_CARD: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s", yp->cards[h->arg].id); navigate(b, u, true); return true;
@@ -2075,7 +2088,7 @@ static bool css_tag_ok(const char *tag, int tlen) {
 static void load_styles(window_t *w, browser_t *b) {
     if (!b->html || b->yt) return;
     css_sheet_t *sh = css_new();
-    char page[512]; strncpy(page, b->url, sizeof page);
+    char page[URL_MAX]; strncpy(page, b->url, sizeof page);
     int files = 0, total = 0;
     uint32_t depart = ticks;
     char *html = kmalloc(b->html_len + 1);                     /* copie : la page peut changer pendant un chargement */
@@ -2105,7 +2118,7 @@ static void load_styles(window_t *w, browser_t *b) {
         if (end - p > 6 && !strnicmp(p, "<link", 5) && !is_alnum(p[5])) {
             const char *t = p + 5, *q = t; while (q < end && *q != '>') q++;
             int tl = (int)(q - t);
-            char rel[64] = "", href[480] = "", u[512], host[256], path[400]; int port; bool https;
+            char rel[64] = "", href[URL_MAX] = "", u[512], host[256], path[URL_MAX]; int port; bool https;
             attr(t, tl, "rel", rel, sizeof rel);
             for (char *c = rel; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
             if (!strstr(rel, "stylesheet") || strstr(rel, "alternate") || !css_tag_ok(t, tl)) continue;
@@ -2120,7 +2133,7 @@ static void load_styles(window_t *w, browser_t *b) {
                 bool got = http_get(host, port, path, https, &r);
                 if (!wm_alive(w)) { if (got) kfree(r.body); kfree(html); css_free(sh); return; }
                 if (got && r.status == 200 && r.len > 0) { css_parse(sh, (char *)r.body, r.len); total += r.len; }
-                char suite[512];
+                char suite[URL_MAX];
                 bool redirige = got && r.status >= 300 && r.status < 400 && r.location[0]
                                 && url_resolve(u, r.location, suite, sizeof suite);
                 if (got) kfree(r.body);
@@ -2140,8 +2153,9 @@ static void load_styles(window_t *w, browser_t *b) {
 
 /* certains services (DataDome, Cloudflare...) refusent tout ce qui n'est pas un navigateur complet */
 static bool protege_antirobot(int statut, const char *corps, int len) {
-    if (statut != 403 && statut != 429 && statut != 503) return false;
-    static const char *const signes[] = { "captcha-delivery", "enable JS and disable", "cf-challenge", "cf_chl_", "challenge-platform",
+    if (statut == 202 && len < 200) return true;                  /* Amazon : page vide en attendant un robot-test */
+    if (statut != 202 && statut != 403 && statut != 429 && statut != 503) return false;
+    static const char *const signes[] = { "AwsWafIntegration", "awsWafCookieDomainList", "captcha-delivery", "enable JS and disable", "cf-challenge", "cf_chl_", "challenge-platform",
                                           "Just a moment", "g-recaptcha", "hcaptcha", "Enable JavaScript and cookies" };
     for (int i = 0; i + 8 < len && i < 60000; i++)
         for (unsigned k = 0; k < sizeof signes / sizeof *signes; k++) {
@@ -2163,7 +2177,7 @@ static void page_antirobot(browser_t *b, const char *hote) {
         "<h2>Ce que tu peux faire</h2><ul>"
         "<li>Ouvrir cette adresse dans le navigateur de ton PC (nécessaire pour créer un compte ou se connecter).</li>"
         "<li><a href=\"btos:distant\">Utiliser Chrome distant</a>, qui affiche le Chrome de ton PC dans BTOS.</li>"
-        "<li><a href=\"https://lite.duckduckgo.com/lite/?q=%.80s\">Chercher des pages à propos de ce site</a></li>"
+        "<li><a href=\"https://www.bing.com/search?q=%.80s\">Chercher des pages à propos de ce site</a></li>"
         "<li><a href=\"btos:accueil\">Retour à l'accueil</a></li></ul>", hote, hote);
     set_html(b, h, n);
     b->erreur = true;
@@ -2171,7 +2185,7 @@ static void page_antirobot(browser_t *b, const char *hote) {
 
 static void load(browser_t *b, const char *url_in) {
     window_t *w = b->w;
-    char url[512]; strncpy(url, url_in, sizeof url);
+    char url[URL_MAX]; strncpy(url, url_in, sizeof url);
     strncpy(b->url, url, sizeof b->url);
     strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
     if (starts(url, "fichier:")) {                       /* page HTML enregistrée sur le disque */
@@ -2212,7 +2226,7 @@ static void load(browser_t *b, const char *url_in) {
     b->loading = true;
     bool via_gw = false, yt_no_gw = false;
     for (int hop = 0; hop < 6; hop++) {
-        char host[256], path[400]; int port; bool https;
+        char host[256], path[URL_MAX]; int port; bool https;
         if (!url_split(url, host, &port, path, &https)) { error_page(b, "Adresse invalide", url, 0); break; }
         snprintf(b->status, sizeof b->status, https ? "Connexion chiffrée à %s..." : "Connexion à %s...", host);
         wm_dirty(); wm_pump();
@@ -2259,7 +2273,7 @@ static void load(browser_t *b, const char *url_in) {
             break;
         }
         if (r.status >= 300 && r.status < 400 && r.location[0]) {
-            char next[512];
+            char next[URL_MAX];
             kfree(r.body);
             if (!url_resolve(url, r.location, next, sizeof next)) break;
             strncpy(url, next, sizeof url);
@@ -2311,7 +2325,14 @@ static void load(browser_t *b, const char *url_in) {
             via_gw = false; yt_no_gw = false;
             break;
         }
-        if (starts(r.ctype, "text/plain")) {
+        char *resultats = 0;
+        int nres = 0;
+        if (r.status == 200 && !stricmp(host, "www.bing.com") && starts(path, "/search"))
+            resultats = recherche_bing((const char *)r.body, r.len, path, &nres);
+        if (resultats) {                                      /* la recherche, dans notre présentation */
+            set_html(b, resultats, nres);
+            kfree(resultats);
+        } else if (starts(r.ctype, "text/plain")) {
             char *h = kmalloc(r.len + 32);
             int n = snprintf(h, 32, "<pre>");
             memcpy(h + n, r.body, r.len); n += r.len; memcpy(h + n, "</pre>", 6); n += 6;
@@ -2319,11 +2340,14 @@ static void load(browser_t *b, const char *url_in) {
         } else if (r.ctype[0] && !starts(r.ctype, "text/html") && !starts(r.ctype, "application/xhtml")) {
             char m[300]; snprintf(m, sizeof m, "Ce fichier (%s, %d Ko) ne peut pas encore être affiché.", r.ctype, r.len / 1024);
             error_page(b, "Type de fichier non pris en charge", m, 0);
-        } else if (r.status >= 400) {
+        } else if (r.status >= 400 && page_a_du_texte((char *)r.body, r.len)) {
             set_html(b, (char *)r.body, r.len);
+        } else if (r.status >= 400) {                        /* refus sans rien à lire : le dire, pas de page blanche */
+            char m[200]; snprintf(m, sizeof m, "Le site a refusé la demande (réponse %d) et n'a envoyé aucune page.", r.status);
+            error_page(b, "Page refusée par le site", m, url);
         } else {
             /* redirection <meta refresh> (souvent dans <noscript>) */
-            char mr[512], next[512];
+            char mr[URL_MAX], next[URL_MAX];
             if (hop < 5 && r.len < 300000 && meta_refresh((char *)r.body, r.len, mr, sizeof mr)
                 && url_resolve(url, mr, next, sizeof next) && strcmp(next, url)) {
                 kfree(r.body);
@@ -2400,7 +2424,7 @@ static void load_images(browser_t *b) {
     for (int i = 0; i < b->nimgs && b->gen == gen && !b->mort && !demande_en_attente(); i++) {
         img_t *im = &b->imgs[i];
         if (im->state != IMG_WAIT) continue;
-        char host[256], path[400]; int port; bool https;
+        char host[256], path[URL_MAX]; int port; bool https;
         if (!url_split(im->url, host, &port, path, &https)) { im->state = IMG_FAIL; continue; }
         snprintf(b->status, sizeof b->status, "Chargement des images (%d/%d)...", done + 1, b->nimgs);
         wm_dirty(); wm_pump();
@@ -2440,7 +2464,7 @@ static void sans_detour(char *url, int max) {
     if (!starts(p, "duckduckgo.com/l/?")) return;
     const char *q = strstr(p, "uddg=");
     if (!q) return;
-    char but[512]; int n = 0;
+    char but[URL_MAX]; int n = 0;
     for (q += 5; *q && *q != '&' && n < (int)sizeof but - 1; q++) {
         int c = (uint8_t)*q, h = 0, i = 1;
         if (c == '%') {
@@ -2460,12 +2484,12 @@ static void sans_detour(char *url, int max) {
 
 static void naviguer_un(browser_t *b, const char *input, bool push) {
     window_t *w = b->w;
-    char url[512];
+    char url[URL_MAX];
     while (*input == ' ') input++;
     if (!*input) return;
     bool has_space = false, has_dot = false;
     for (const char *c = input; *c; c++) { if (*c == ' ') has_space = true; if (*c == '.') has_dot = true; }
-    char cur_host[256] = ""; int cur_port; char cur_path[400]; bool cur_https;
+    char cur_host[256] = ""; int cur_port; char cur_path[URL_MAX]; bool cur_https;
     url_split(b->url, cur_host, &cur_port, cur_path, &cur_https);
     bool yt_prefix = !strnicmp(input, "yt ", 3) || !strnicmp(input, "youtube ", 8);
     if (starts(input, "http://") || starts(input, "https://") || starts(input, "btos:") || starts(input, "fichier:")) strncpy(url, input, sizeof url);
@@ -2478,11 +2502,9 @@ static void naviguer_un(browser_t *b, const char *input, bool push) {
     else if (!stricmp(input, "youtube")) strcpy(url, "https://www.youtube.com/");
     else if (has_space || !has_dot) {                       /* recherche */
         char enc[400]; url_encode(input, enc, sizeof enc);
-        static const char *const moteurs[3] = { "https://lite.duckduckgo.com/lite/?q=%s", "http://frogfind.com/?q=%s",
-                                                "https://fr.wikipedia.org/w/index.php?search=%s" };
-        snprintf(url, sizeof url, moteurs[P.moteur], enc);
+        snprintf(url, sizeof url, moteur_adresse(), enc);
     } else snprintf(url, sizeof url, "https://%s", input);
-    /* les résultats de Google exigent un JavaScript complet : on fait la même recherche sur DuckDuckGo Lite */
+    /* Google n'accepte que les grands navigateurs : la même recherche part vers le moteur choisi */
     if (starts(url, "https://www.google.") && strstr(url, "/search?")) {
         const char *q = strstr(url, "?q=");
         if (!q) q = strstr(url, "&q=");
@@ -2490,21 +2512,21 @@ static void naviguer_un(browser_t *b, const char *input, bool push) {
             char mots[400]; int n = 0;
             for (q += 3; *q && *q != '&' && n < (int)sizeof mots - 1; q++) mots[n++] = *q;
             mots[n] = 0;
-            if (n) snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", mots);
+            if (n) snprintf(url, sizeof url, moteur_adresse(), mots);
         }
     }
     sans_detour(url, sizeof url);
     if (push) {
         if (b->pos < b->nhist - 1) b->nhist = b->pos + 1;
-        if (b->nhist == 32) { memmove(b->hist[0], b->hist[1], 31 * 512); b->nhist--; }
-        strncpy(b->hist[b->nhist], url, 512);
+        if (b->nhist == 32) { memmove(b->hist[0], b->hist[1], 31 * URL_MAX); b->nhist--; }
+        strncpy(b->hist[b->nhist], url, URL_MAX);
         b->pos = b->nhist++;
     }
     b->champ_actif = -1;
     b->gen++;
     int place = b->pos;                   /* la case d'historique de cette page */
     load(b, url);
-    if (wm_alive(w) && push && place >= 0 && place == b->pos) strncpy(b->hist[place], b->url, 512);
+    if (wm_alive(w) && push && place >= 0 && place == b->pos) strncpy(b->hist[place], b->url, URL_MAX);
     wm_dirty();
 }
 
@@ -2531,7 +2553,7 @@ static void planifier(void) {
         for (int i = 0; i < MAX_PAGES && !b; i++)
             if (pages[i] && !pages[i]->mort && pages[i]->pending[0] && wm_alive(pages[i]->w)) b = pages[i];
         if (b) {
-            char u[512]; strncpy(u, b->pending, sizeof u);
+            char u[URL_MAX]; strncpy(u, b->pending, sizeof u);
             b->pending[0] = 0;
             en_charge = b;
             naviguer_un(b, u, b->pending_push);
@@ -2725,7 +2747,7 @@ static void go_history(browser_t *b, int delta) {
     int np = b->pos + delta;
     if (np < 0 || np >= b->nhist) return;
     b->pos = np;
-    char u[512]; strncpy(u, b->hist[np], sizeof u);
+    char u[URL_MAX]; strncpy(u, b->hist[np], sizeof u);
     navigate(b, u, false);
 }
 
@@ -2744,7 +2766,7 @@ static void envoyer(browser_t *b, int form) {
         wm_dirty();
         return;
     }
-    char url[512];
+    char url[URL_MAX];
     if (!fo->action[0] || !url_resolve(b->url, fo->action, url, sizeof url)) strncpy(url, b->url, sizeof url);
     for (char *c = url; *c; c++) if (*c == '?' || *c == '#') { *c = 0; break; }
     int n = strlen(url);
@@ -2782,7 +2804,7 @@ void page_clic(browser_t *b, rect_t plein, int x, int y) {
     int l = link_at(b, pr, x, y);
     if (l >= 0 && l < b->nlinks) {
         const char *cible = b->links[l];
-        char suite[520];
+        char suite[URL_MAX + 40];
         if (starts(cible, "btclic:")) {
             int n = 0;
             const char *p = cible + 7;
@@ -2802,7 +2824,7 @@ void page_clic(browser_t *b, rect_t plein, int x, int y) {
                 if (vivant_a_jeter) { vivant_liberer(); return; }      /* l'onglet a été fermé ou a changé de page */
                 int quoi = a.n;
                 const char *ailleurs = js_dom_adresse(vivant);
-                char u[512];
+                char u[URL_MAX];
                 if (ailleurs && url_resolve(b->url, ailleurs, u, sizeof u)) { navigate(b, u, true); return; }
                 if (quoi & 2) page_actualiser(b);
                 if (quoi & 1) { wm_dirty(); return; }
@@ -2815,7 +2837,7 @@ void page_clic(browser_t *b, rect_t plein, int x, int y) {
             return;
         }
         if (!*cible || *cible == '#' || starts(cible, "javascript:")) { wm_dirty(); return; }
-        char u[512];
+        char u[URL_MAX];
         if (url_resolve(b->url, cible, u, sizeof u)) navigate(b, u, true);
     }
 }
@@ -2887,13 +2909,13 @@ void page_lecture(browser_t *b, bool oui) { if (b->lecture != oui) { b->lecture 
 bool page_en_lecture(const browser_t *b) { return b->lecture; }
 
 void page_hote(const char *url, char *out, int max) {
-    char h[256] = ""; int port; char chemin[400]; bool https;
+    char h[256] = ""; int port; char chemin[URL_MAX]; bool https;
     url_split(url, h, &port, chemin, &https);
     strncpy(out, h, max - 1); out[max - 1] = 0;
 }
 
 void page_statut(browser_t *b, char *out, int max) {
-    char u[512];
+    char u[URL_MAX];
     const char *cible = b->hover_link >= 0 && b->hover_link < b->nlinks ? b->links[b->hover_link] : 0;
     if (cible && starts(cible, "btclic:")) {                 /* zone qui réagit par script : on montre où elle mène */
         while (*cible && *cible != ' ') cible++;
