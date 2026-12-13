@@ -24,8 +24,9 @@ static const uint32_t ACC = RGB(80, 120, 255);
 /* ================================================================ structures */
 enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_FIELD = 250 /* case de saisie */, F_BOX = 251, F_VIDEO = 252, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
 /* morceau de page positionné : texte, image, puce, filet, vidéo ou fond d'un bloc (F_BOX : w, h, couleur, len = arrondi) */
-typedef struct { int x, y; int off, len; uint8_t font, flags, radius; uint32_t color, bg; int16_t link; int16_t w, h; } run_t;
-enum { RF_NOUL = 1 };                         /* lien sans soulignement (text-decoration: none) */
+typedef struct { int x, y; int off, len; uint8_t font, flags, radius; uint32_t color, bg; int16_t link; int16_t w, h;
+                 uint8_t bw[4]; uint32_t bc[4]; } run_t;   /* bloc : bordures ; texte décoré : bw = retraits, bc[0] = bordure */
+enum { RF_NOUL = 1, RF_OMBRE = 2, RF_DEGRADE_V = 4 };                         /* lien sans soulignement (text-decoration: none) */
 
 /* image d'une page : chargée après le texte */
 enum { IMG_WAIT, IMG_OK, IMG_FAIL };
@@ -167,6 +168,8 @@ static bool url_resolve(const char *base, const char *href, char *out, int max) 
 
 /* ================================================================ mise en page HTML */
 #define MAXD 256
+/* décor d'un élément en ligne (bouton, étiquette) : bordure, retraits, numéro pour le dessiner d'un bloc */
+typedef struct { uint32_t bc; uint16_t grp; uint8_t bw, pl, pr, pv; } deco_t;
 /* élément ouvert : son style et l'état de mise en page à restaurer à sa fermeture */
 typedef struct {
     char tag[12];
@@ -182,6 +185,8 @@ typedef struct {
     short cx[CSS_MAX_COLS], cw[CSS_MAX_COLS];
     int ecart;
     int occupe;                     /* cet élément est posé dans une colonne : nombre de colonnes prises (0 : non) */
+    short enfant[8]; int nenfants, y0;      /* rangée flex : début de chaque enfant, pour centrer ou espacer */
+    deco_t deco; int marge_fin;
 } frame_t;
 
 typedef struct {
@@ -199,6 +204,7 @@ typedef struct {
     uint32_t inline_bg, cur_bg; int inline_rad;
     int vw;
     int form, nform, nchamp;              /* formulaire en cours (-1 : aucun), nombre de formulaires et de cases */
+    deco_t deco; uint16_t ngrp;
 } lay_t;
 
 static int cur_font(lay_t *L) {
@@ -246,8 +252,9 @@ static void finish_line(lay_t *L) {
         if (r->font == F_IMG || r->font == F_VIDEO || r->font == F_FIELD) { if (r->h > asc) asc = r->h; if (r->x + r->w > maxx) maxx = r->x + r->w; continue; }
         if (r->font >= F_BULLET) continue;
         const font_t *f = fnt(r->font);
-        if (f->ascent > asc) asc = f->ascent;
-        if (f->height - f->ascent > desc) desc = f->height - f->ascent;
+        int pv = (r->bg >> 24) >= 16 || r->bw[0] ? r->bw[2] : 0;
+        if (f->ascent + pv > asc) asc = f->ascent + pv;
+        if (f->height - f->ascent + pv > desc) desc = f->height - f->ascent + pv;
         if (L->st->align) { int e = r->x + text_width(f, b->pool + r->off); if (e > maxx) maxx = e; }
     }
     int h = asc + desc;
@@ -262,7 +269,9 @@ static void finish_line(lay_t *L) {
         else if (r->font != F_HR) r->y = L->y + asc - fnt(r->font)->ascent;
         if (shift && r->font != F_HR) r->x += shift;
     }
-    L->y += h + 4;
+    int air = 0;
+    if (L->st->interligne > 120) { air = fnt(cur_font(L))->height * (L->st->interligne - 120) / 100; if (air > 14) air = 14; }
+    L->y += h + 4 + air;
     L->line_first = b->nruns;
 }
 
@@ -301,6 +310,10 @@ static void emit(lay_t *L, const char *s, int n, uint32_t forced) {
     r->x = L->x; r->y = L->y; r->off = pool_add(b, s, n); r->len = n; r->font = f;
     r->color = col; r->link = L->link;
     r->bg = L->inline_bg; r->radius = L->inline_rad; r->flags = L->link >= 0 && L->no_ul ? RF_NOUL : 0;
+    if ((r->bg >> 24) >= 16 || L->deco.bw) {
+        r->bw[0] = L->deco.bw; r->bw[1] = L->deco.grp ? L->deco.pl : 5; r->bw[2] = L->deco.grp ? L->deco.pv : 3; r->bw[3] = L->deco.grp ? L->deco.pr : 5;
+        r->bc[0] = L->deco.bc; r->w = L->deco.grp;
+    }
     L->x += w;
     L->line_empty = false; L->space = false; L->gap = 0;
 }
@@ -315,6 +328,7 @@ static void put_cp(lay_t *L, int cp) {
         if (cp >= 'a' && cp <= 'z') cp -= 32;
         else if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) cp -= 32;
     }
+    if (cp == 0xA4) cp = 0x20AC;
     if (cp > 255) {
         const char *rep = "?";
         if (cp == 0x2019 || cp == 0x2018) rep = "'";
@@ -490,8 +504,39 @@ static const css_sheet_t *sheet_of(browser_t *b) {
 
 static void vgap(lay_t *L, int g);
 /* ferme l'élément ouvert le plus récent */
+/* justify-content d'une rangée tenant sur une ligne : centrer, pousser à droite ou espacer */
+static void repartir(lay_t *L, frame_t *f) {
+    browser_t *b = L->b;
+    newline(L, false);
+    int debut = f->enfant[0], maxx = 0, haut = 1 << 30, bas = -1;
+    if (L->y - f->y0 > 90 || debut >= b->nruns) return;              /* plusieurs lignes : on laisse */
+    for (int i = debut; i < b->nruns; i++) {
+        run_t *r = &b->runs[i];
+        if (r->font >= F_FIELD) continue;
+        if (r->y < haut) haut = r->y;
+        if (r->y > bas) bas = r->y;
+    }
+    if (bas - haut > 14) return;                                     /* les enfants sont l'un sous l'autre */
+    for (int i = debut; i < b->nruns; i++) {
+        run_t *r = &b->runs[i];
+        if (r->font == F_BOX || r->font == F_HR || r->font == F_BULLET) continue;
+        int fin = r->x + (r->font < F_BULLET && r->font < F_FIELD ? text_width(fnt(r->font), b->pool + r->off) + r->bw[3] : r->w);
+        if (fin > maxx) maxx = fin;
+    }
+    int libre = L->right - maxx;
+    if (libre < 6) return;
+    int n = f->nenfants;
+    for (int k = 0; k < n; k++) {
+        int a = f->enfant[k], z = k + 1 < n ? f->enfant[k + 1] : b->nruns;
+        int d = f->st.justify == 1 ? libre / 2 : f->st.justify == 3 ? libre : f->st.justify == 2 ? (n > 1 ? libre * k / (n - 1) : 0)
+                : libre * (2 * k + 1) / (2 * n);
+        for (int i = a; i < z; i++) b->runs[i].x += d;
+    }
+}
+
 static void pop_frame(lay_t *L) {
     frame_t *f = &L->fr[L->depth - 1];
+    if (f->nenfants && f->st.justify) repartir(L, f);
     browser_t *b = L->b;
     flush_word(L);
     if (f->blocky) {
@@ -503,8 +548,13 @@ static void pop_frame(lay_t *L) {
         L->left = f->left; L->right = f->right; L->indent = f->indent;
         L->x = L->left + L->indent;
     }
+    if (!f->blocky) {
+        if (L->deco.grp != f->deco.grp) L->x += L->deco.pr;          /* le retrait de droite du bouton */
+        if (f->marge_fin) { L->x += f->marge_fin; L->space = false; }
+    }
     L->link = f->link; L->link_css = f->link_css; L->no_ul = f->no_ul;
     L->inline_bg = f->inline_bg; L->inline_rad = f->inline_rad; L->cur_bg = f->cur_bg;
+    L->deco = f->deco;
     L->list_depth = f->list_depth;
     if (f->disp == CSS_D_INLINE_BLOCK && !L->line_empty) L->space = true;
     int mb = f->blocky ? f->mb : -1;
@@ -594,7 +644,7 @@ static void poser_champ(lay_t *L, const char *tag, int tlen, const char *type, i
 
 /* Une rangée flex contient-elle de vraies colonnes (du texte, des images), ou seulement quelques mots côte à
  * côte (un menu) ? On regarde ses enfants directs, en ignorant ceux que le style masque. */
-typedef struct { int n; int fixe[CSS_MAX_COLS], grow[CSS_MAX_COLS]; int gros; } enfants_t;
+typedef struct { int n; int fixe[CSS_MAX_COLS], grow[CSS_MAX_COLS]; int gros, habille; } enfants_t;
 
 static void compter_enfants(lay_t *L, const css_sheet_t *sheet, const char *p, const char *end, int largeur,
                             const css_style_t *conteneur, enfants_t *e) {
@@ -647,6 +697,8 @@ static void compter_enfants(lay_t *L, const css_sheet_t *sheet, const char *p, c
                     e->fixe[e->n] = st.basis > 0 ? st.basis : st.width > 0 ? st.width : 0;
                     e->grow[e->n] = st.grow;
                 }
+                if (is(nom, "div") || is(nom, "section") || is(nom, "article") || is(nom, "aside"))
+                    if (st.grow > 0 || (st.bg >> 24) >= 16 || st.bord[0] || st.bord[3] || st.ombre) e->habille++;
                 compte = e->n++;
                 texte = 0;
                 if (vide) { if (is(nom, "img")) e->gros++; compte = -1; }
@@ -668,7 +720,7 @@ static void preparer_colonnes(lay_t *L, const css_sheet_t *sheet, frame_t *f, co
         if (f->st.display != CSS_D_FLEX || f->st.flex_col) return;
         enfants_t e;
         compter_enfants(L, sheet, p, end, W, &f->st, &e);
-        if (e.n < 2 || e.gros < 1) return;                    /* un menu : on le laisse en ligne */
+        if (e.n < 2 || (e.gros < 1 && e.habille < 2)) return;  /* un menu : on le laisse en ligne */
         if (e.n > CSS_MAX_COLS) {                             /* des cartes qui passent à la ligne */
             if (!f->st.flex_wrap) return;
             int base = e.fixe[0] >= 120 ? e.fixe[0] : 240;
@@ -823,6 +875,7 @@ static void layout(browser_t *b, int width) {
             if (is(name, "hr")) {
                 vgap(&L, 8);
                 run_t *r = run_add(b); r->x = L.left + L.indent; r->y = L.y; r->len = L.right - L.left - L.indent; r->font = F_HR; r->link = -1;
+                if (st.bord[0]) { r->bw[0] = st.bord[0]; r->bc[0] = st.bordc[0]; }
                 L.y += 10; L.gap = 10;
                 continue;
             }
@@ -878,7 +931,12 @@ static void layout(browser_t *b, int width) {
                     L.link = ancien; L.inline_bg = 0; L.inline_rad = 0; L.space = true; L.x += 6;
                     continue;
                 }
+                int avant = b->nruns;
                 poser_champ(&L, tag, tlen, ty, st.width);
+                if (b->nruns > avant && b->runs[b->nruns - 1].font == F_FIELD && st.bord[0]) {
+                    run_t *c = &b->runs[b->nruns - 1];
+                    c->bw[0] = st.bord[0]; c->bc[0] = st.bordc[0]; c->radius = clampi(st.radius, 0, 14);
+                }
                 continue;
             }
             if (is(name, "textarea")) {                      /* case de recherche de certains sites (Google) */
@@ -932,7 +990,11 @@ static void layout(browser_t *b, int width) {
             f->left = L.left; f->right = L.right; f->indent = L.indent; f->link = L.link; f->list_depth = L.list_depth;
             f->link_css = L.link_css; f->no_ul = L.no_ul;
             f->inline_bg = L.inline_bg; f->inline_rad = L.inline_rad; f->cur_bg = L.cur_bg;
+            f->deco = L.deco; f->marge_fin = 0;
             f->box = -1; f->mb = 0; f->pb = 0;
+            f->nenfants = 0; f->y0 = 0;
+            if (par && par->st.display == CSS_D_FLEX && !par->st.flex_col && !par->ncols && par->st.justify && par->nenfants < 8)
+                par->enfant[par->nenfants++] = b->nruns;
             if (en_colonne) {                        /* on place l'élément dans la colonne suivante */
                 int prend = st.toute_la_largeur ? par->ncols : 1;
                 newline(&L, false);
@@ -964,8 +1026,9 @@ static void layout(browser_t *b, int width) {
                 int ol = L.left + L.indent, W = L.right - ol;
                 int ml = st.m_auto[3] ? 0 : clampi(st.m[3], 0, W / 3), mr = st.m_auto[1] ? 0 : clampi(st.m[1], 0, W / 3);
                 int bw = W - ml - mr;
+                bool encadre = !root_el && (st.bord[0] || st.bord[1] || st.bord[2] || st.bord[3] || st.ombre);
                 int lim = st.max_width > 0 ? st.max_width : -1;
-                if (st.width > 0 && (st.m_auto[1] || st.m_auto[3] || has_bg)) lim = lim > 0 && lim < st.width ? lim : st.width;
+                if (st.width > 0 && (st.m_auto[1] || st.m_auto[3] || has_bg || encadre)) lim = lim > 0 && lim < st.width ? lim : st.width;
                 if (lim >= 120 && lim < bw) {
                     if (st.m_auto[3] && st.m_auto[1]) ml += (bw - lim) / 2;
                     else if (st.m_auto[3]) ml += bw - lim;
@@ -975,9 +1038,12 @@ static void layout(browser_t *b, int width) {
                 int pl = clampi(st.p[3], 0, bw / 4), pr = clampi(st.p[1], 0, bw / 4);
                 int pt = clampi(st.p[0], 0, 48);
                 f->pb = clampi(st.p[2], 0, 48);
-                if (has_bg) {
+                if (has_bg || encadre) {
                     run_t *r = run_add(b);
-                    r->font = F_BOX; r->x = bl; r->y = L.y; r->w = bw; r->h = 0; r->color = st.bg; r->link = -1;
+                    r->font = F_BOX; r->x = bl; r->y = L.y; r->w = bw; r->h = 0; r->color = has_bg ? st.bg : 0; r->link = -1;
+                    for (int i = 0; i < 4; i++) { r->bw[i] = st.bord[i]; r->bc[i] = st.bordc[i]; }
+                    r->bg = has_bg ? st.bg2 : 0;
+                    r->flags = (st.ombre ? RF_OMBRE : 0) | (st.grad_v ? RF_DEGRADE_V : 0);
                     r->radius = clampi(st.radius, 0, 16);
                     f->box = b->nruns - 1;
                     if ((st.bg >> 24) >= 128) L.cur_bg = st.bg;
@@ -985,11 +1051,13 @@ static void layout(browser_t *b, int width) {
                     if (!f->pb) f->pb = 6;
                     if (!pl) pl = 8;
                     if (!pr) pr = 8;
+                    pl += st.bord[3]; pr += st.bord[1]; pt += st.bord[0]; f->pb += st.bord[2];
                 }
                 if (pt) { L.y += pt; L.gap = 0; }
                 L.left = bl + pl; L.right = bl + bw - pr; L.indent = 0; L.x = L.left;
                 if (L.right - L.left < 60) { L.left = f->left; L.right = f->right; L.indent = f->indent; L.x = L.left + L.indent; }
                 preparer_colonnes(&L, sheet, f, p, end);
+                f->y0 = L.y;
                 if (list) { if (L.list_depth < 8) L.list_n[L.list_depth] = is(name, "ol") ? 1 : 0; L.list_depth++; }
                 if (disp == CSS_D_LIST_ITEM && !st.list_none) {           /* puce ou numéro */
                     int d = L.list_depth ? L.list_depth - 1 : 0;
@@ -1008,10 +1076,25 @@ static void layout(browser_t *b, int width) {
             } else if (disp == CSS_D_INLINE_BLOCK) {
                 if (!L.line_empty) L.space = true;
             }
-            if (has_bg && !f->blocky) {
-                L.inline_bg = st.bg; L.inline_rad = clampi(st.radius, 0, 10);
-                if ((st.bg >> 24) >= 128) L.cur_bg = st.bg;
-            }
+            f->marge_fin = 0;
+            if (!f->blocky && !root_el) {
+                bool trait = st.bord[0] || st.bord[2] || st.bord[3];
+                if (st.m_set[3] && !st.m_auto[3] && !L.line_empty && st.m[3] > 0) { L.x += clampi(st.m[3], 0, 40); L.space = false; }
+                if (st.m_set[1] && !st.m_auto[1] && st.m[1] > 0) f->marge_fin = clampi(st.m[1], 0, 40);
+                if (has_bg || trait) {
+                    int rempli = st.p[0] || st.p[1] || st.p[2] || st.p[3];
+                    L.deco.grp = ++L.ngrp ? L.ngrp : ++L.ngrp;
+                    L.deco.bw = trait ? (st.bord[0] ? st.bord[0] : st.bord[2] ? st.bord[2] : st.bord[3]) : 0;
+                    L.deco.bc = st.bord[0] ? st.bordc[0] : st.bord[2] ? st.bordc[2] : st.bordc[3];
+                    L.deco.pl = rempli ? clampi(st.p[3], 0, 36) : 5;
+                    L.deco.pr = rempli ? clampi(st.p[1], 0, 36) : 5;
+                    L.deco.pv = rempli ? clampi(st.p[0] > st.p[2] ? st.p[0] : st.p[2], 0, 14) : 3;
+                    if (!L.line_empty && L.space) { L.x += fnt(cur_font(&L))->glyphs[0].adv; L.space = false; }
+                    L.x += L.deco.pl;
+                    L.inline_bg = has_bg ? st.bg : 0; L.inline_rad = clampi(st.radius, 0, 22);
+                    if (has_bg && (st.bg >> 24) >= 128) L.cur_bg = st.bg;
+                }
+            } else if (f->blocky) { L.inline_bg = 0; L.deco = (deco_t){ 0, 0, 0, 0, 0, 0 }; }
             if (st.color_set) L.link_css = true;
             char clic[12];
             if (attr(tag, tlen, "data-btclic", clic, sizeof clic) && b->nlinks < 4000) {     /* la page écoute ce clic */
@@ -2669,6 +2752,48 @@ static rect_t colonne(const browser_t *b, rect_t pr) {
     return pr;
 }
 
+/* le fond d'un bloc : ombre portée, couleur ou dégradé, puis bordures */
+static void dessiner_bloc(surface_t *s, const run_t *r, int x, int y) {
+    int w = r->w, h = r->h, rad = r->radius;
+    if (w <= 0 || h <= 0) return;
+    if (rad > h / 2) rad = h / 2;
+    if (r->flags & RF_OMBRE)
+        for (int k = 3; k >= 1; k--) fill_round(s, x - k + 1, y + 2, w + 2 * k - 2, h + k, rad + k, RGBA(16, 24, 40, 12));
+    if ((r->color >> 24) >= 8) {
+        if (rad) fill_round(s, x, y, w, h, rad, teinte(r->color));
+        else fill_rect(s, x, y, w, h, teinte(r->color));
+        if ((r->bg >> 24) >= 8) {                               /* dégradé, par bandes, sans toucher aux coins arrondis */
+            bool v = r->flags & RF_DEGRADE_V;
+            int n = v ? h : w;
+            if (rad) {                                          /* les coins du côté « fin » prennent la seconde couleur */
+                if (v) fill_round(s, x, y + h - 2 * rad - 1, w, 2 * rad + 1, rad, teinte(r->bg));
+                else fill_round(s, x + w - 2 * rad - 1, y, 2 * rad + 1, h, rad, teinte(r->bg));
+            }
+            for (int i = 0; i < n; i += 3) {
+                uint32_t a = r->color, z = r->bg;
+                int t = n > 1 ? i * 255 / (n - 1) : 0;
+                uint32_t c = RGB((((a >> 16) & 255) * (255 - t) + ((z >> 16) & 255) * t) / 255,
+                                 (((a >> 8) & 255) * (255 - t) + ((z >> 8) & 255) * t) / 255,
+                                 ((a & 255) * (255 - t) + (z & 255) * t) / 255);
+                int bord = i < rad ? rad - i : i > n - 1 - rad ? rad - (n - 1 - i) : 0;
+                if (i + 3 > n - rad && rad) bord = rad;
+                if (v) fill_rect(s, x + bord, y + i, w - 2 * bord, i + 3 > h ? h - i : 3, teinte(c));
+                else fill_rect(s, x + i, y + bord, i + 3 > w ? w - i : 3, h - 2 * bord, teinte(c));
+            }
+        }
+    }
+    bool pareil = r->bw[0] && r->bw[0] == r->bw[1] && r->bw[0] == r->bw[2] && r->bw[0] == r->bw[3]
+                  && r->bc[0] == r->bc[1] && r->bc[0] == r->bc[2] && r->bc[0] == r->bc[3];
+    if (pareil) {
+        for (int t = 0; t < r->bw[0] && t < 6; t++) stroke_round(s, x + t, y + t, w - 2 * t, h - 2 * t, rad > t ? rad - t : 0, teinte(r->bc[0]));
+        return;
+    }
+    if (r->bw[0]) fill_rect(s, x + rad, y, w - 2 * rad, r->bw[0], teinte(r->bc[0]));
+    if (r->bw[2]) fill_rect(s, x + rad, y + h - r->bw[2], w - 2 * rad, r->bw[2], teinte(r->bc[2]));
+    if (r->bw[3]) fill_rect(s, x, y + rad, r->bw[3], h - 2 * rad, teinte(r->bc[3]));
+    if (r->bw[1]) fill_rect(s, x + w - r->bw[1], y + rad, r->bw[1], h - 2 * rad, teinte(r->bc[1]));
+}
+
 void page_peindre(browser_t *b, surface_t *s, rect_t plein, bool sombre) {
     rect_t pr = colonne(b, plein);
     b->largeur = pr.w;
@@ -2688,10 +2813,7 @@ void page_peindre(browser_t *b, surface_t *s, rect_t plein, bool sombre) {
         int y = pr.y + rn->y - b->scroll;
         if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO || rn->font == F_BOX || rn->font == F_FIELD) ? rn->h : 40) < pr.y) continue;
         if (rn->font == F_BOX) {                                     /* fond d'un bloc (background) */
-            if (rn->h > 0 && !b->lecture) {
-                if (rn->radius) fill_round(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->radius, teinte(rn->color));
-                else fill_rect(&pc, pr.x + rn->x, y, rn->w, rn->h, teinte(rn->color));
-            }
+            if (rn->h > 0 && !b->lecture) dessiner_bloc(&pc, rn, pr.x + rn->x, y);
             continue;
         }
         if (rn->font == F_VIDEO) { video_draw(b->vid, &pc, pr.x + rn->x, y, rn->w, rn->h); continue; }
@@ -2699,8 +2821,10 @@ void page_peindre(browser_t *b, surface_t *s, rect_t plein, bool sombre) {
             champ_t *ch = &b->champs[rn->off];
             bool actif = b->champ_actif == rn->off;
             int x = pr.x + rn->x;
-            fill_round(&pc, x, y, rn->w, rn->h, 8, teinte(RGB(255, 255, 255)));
-            stroke_round(&pc, x, y, rn->w, rn->h, 8, actif ? ACC : teinte(RGBA(20, 24, 40, 90)));
+            int rc = rn->radius ? rn->radius : 8;
+            fill_round(&pc, x, y, rn->w, rn->h, rc, teinte(RGB(255, 255, 255)));
+            stroke_round(&pc, x, y, rn->w, rn->h, rc, actif ? ACC : teinte(rn->bw[0] ? rn->bc[0] : RGBA(20, 24, 40, 90)));
+            for (int t = 1; t < rn->bw[0] && t < 3; t++) stroke_round(&pc, x + t, y + t, rn->w - 2 * t, rn->h - 2 * t, rc - t, actif ? ACC : teinte(rn->bc[0]));
             char montre[256];
             strncpy(montre, ch->val, sizeof montre);
             if (ch->secret) { int n = 0; for (const char *q = ch->val; *q; q++) if ((*q & 0xC0) != 0x80) montre[n++] = '*'; montre[n] = 0; }
@@ -2713,19 +2837,31 @@ void page_peindre(browser_t *b, surface_t *s, rect_t plein, bool sombre) {
             if (actif) fill_rect(&ci, x + 9 + text_width(font_ui, ch->val[0] ? aff : ""), y + 6, 2, rn->h - 12, ACC);
             continue;
         }
-        if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, teinte(RGBA(20, 24, 40, 50))); continue; }
+        if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, rn->bw[0] ? rn->bw[0] : 1, teinte(rn->bw[0] ? rn->bc[0] : RGBA(20, 24, 40, 50))); continue; }
         if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
         if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
         const font_t *f = fnt(rn->font);
         bool hov = rn->link >= 0 && rn->link == b->hover_link;
         uint32_t col = teinte(hov && !rn->bg ? RGB(30, 50, 180) : rn->color);
-        if ((rn->bg >> 24) >= 16) {                                  /* fond d'un élément en ligne (bouton, étiquette) */
-            int tw = text_width(f, b->pool + rn->off);
-            int rad = rn->radius < f->height / 2 ? rn->radius : f->height / 2;
-            uint32_t bgc = hov ? blend(rn->bg, RGB(255, 255, 255), 40) | (rn->bg & 0xFF000000u) : rn->bg;
-            bgc = teinte(bgc);
-            if (rad) fill_round(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, rad, bgc);
-            else fill_rect(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, bgc);
+        if ((rn->bg >> 24) >= 16 || rn->bw[0]) {                     /* bouton ou étiquette : un seul fond par ligne */
+            run_t *pv = i ? &b->runs[i - 1] : 0;
+            if (!pv || pv->font >= F_FIELD || pv->y != rn->y || pv->w != rn->w || pv->bg != rn->bg || !rn->w) {
+                int dernier = i;
+                while (dernier + 1 < b->nruns && b->runs[dernier + 1].y == rn->y && b->runs[dernier + 1].w == rn->w
+                       && b->runs[dernier + 1].font < F_FIELD && b->runs[dernier + 1].bg == rn->bg && rn->w) dernier++;
+                run_t *z = &b->runs[dernier];
+                int x0 = pr.x + rn->x - rn->bw[1], x1 = pr.x + z->x + text_width(fnt(z->font), b->pool + z->off) + z->bw[3];
+                int hh = f->height + 2 * rn->bw[2], y0 = y - rn->bw[2];
+                int rad = rn->radius < hh / 2 ? rn->radius : hh / 2;
+                if ((rn->bg >> 24) >= 16) {
+                    uint32_t bgc = hov ? blend(rn->bg, RGB(255, 255, 255), 40) | (rn->bg & 0xFF000000u) : rn->bg;
+                    bgc = teinte(bgc);
+                    if (rad) fill_round(&pc, x0, y0, x1 - x0, hh, rad, bgc);
+                    else fill_rect(&pc, x0, y0, x1 - x0, hh, bgc);
+                }
+                for (int t = 0; t < rn->bw[0] && t < 4; t++)
+                    stroke_round(&pc, x0 + t, y0 + t, x1 - x0 - 2 * t, hh - 2 * t, rad > t ? rad - t : 0, teinte(rn->bc[0]));
+            }
         }
         draw_text(&pc, f, pr.x + rn->x, y, b->pool + rn->off, col);
         if (rn->link >= 0 && (!(rn->flags & RF_NOUL) || hov)) {

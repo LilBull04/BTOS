@@ -121,9 +121,17 @@ char *recherche_bing(const char *html, int len, const char *chemin, int *outlen)
 
     texte(&s, "<title>");
     echapper(&s, mots, nm);
-    texte(&s, " - Recherche</title><h2>");
+    texte(&s, " - Recherche</title><style>"
+              "body{background:#f3f5fb;color:#1f2433;line-height:1.45}"
+              ".tete{background:linear-gradient(90deg,#4f46e5,#0ea5e9);color:#fff;border-radius:16px;padding:16px 22px;margin:4px 0 14px}"
+              ".tete h2{color:#fff;margin:0}.tete p{color:#e6ecff;margin:2px 0 0;font-size:13px}"
+              ".r{background:#fff;border:1px solid #e2e6f0;border-radius:14px;padding:13px 18px;margin:10px 0;box-shadow:0 2px 8px rgba(20,30,70,.08)}"
+              ".r a{color:#2447d5;text-decoration:none;font-weight:700}"
+              ".h{color:#15803d;font-size:13px}.d{color:#4b5266;margin:4px 0 0}"
+              ".suite{display:inline-block;background:#4f46e5;color:#fff;font-weight:700;text-decoration:none;border-radius:20px;padding:9px 24px}"
+              "</style><div class=\"tete\"><h2>");
     echapper(&s, mots, nm);
-    texte(&s, "</h2><p><small>Résultats de Bing, affichés par BTNav</small></p>");
+    texte(&s, "</h2><p>Résultats de Bing, affichés par BTNav</p></div>");
 
     int trouves = 0;
     const char *fin = html + len, *p = html;
@@ -141,20 +149,20 @@ char *recherche_bing(const char *html, int len, const char *chemin, int *outlen)
         const char *ft = t ? chercher(t, bout, "</a>") : 0;
         if (!ft || !adresse(href, fh, lien, 2048)) continue;
 
-        texte(&s, "<p><a href=\"");
+        texte(&s, "<div class=\"r\"><a href=\"");
         echapper(&s, lien, strlen(lien));
-        texte(&s, "\"><b>");
+        texte(&s, "\">");
         sans_balises(&s, t + 1, ft, 160);
-        texte(&s, "</b></a><br><small><font color=\"#2e7d32\">");
+        texte(&s, "</a><div class=\"h\">");
         const char *hote = strstr(lien, "://") + 3, *fin_hote = hote;
         while (*fin_hote && *fin_hote != '/' && *fin_hote != '?' && fin_hote - hote < 80) fin_hote++;
         echapper(&s, hote, fin_hote - hote);
-        texte(&s, "</font></small>");
+        texte(&s, "</div>");
         const char *par = chercher(ft, bout, "<p");
         const char *pd = par ? chercher(par, bout, ">") : 0;
         const char *pf = pd ? chercher(pd, bout, "</p>") : 0;
-        if (pf) { texte(&s, "<br>"); sans_balises(&s, pd + 1, pf, 300); }
-        texte(&s, "</p>");
+        if (pf) { texte(&s, "<div class=\"d\">"); sans_balises(&s, pd + 1, pf, 300); texte(&s, "</div>"); }
+        texte(&s, "</div>");
         trouves++;
     }
     kfree(lien);
@@ -162,7 +170,7 @@ char *recherche_bing(const char *html, int len, const char *chemin, int *outlen)
 
     char suite[96];
     snprintf(suite, sizeof suite, "&amp;setlang=fr&amp;cc=FR&amp;first=%d\">Résultats suivants</a></p>", page + 10);
-    texte(&s, "<p><a href=\"https://www.bing.com/search?q=");
+    texte(&s, "<p><a class=\"suite\" href=\"https://www.bing.com/search?q=");
     echapper(&s, brut, nb);
     texte(&s, suite);
     *outlen = s.len;

@@ -36,6 +36,13 @@ typedef struct {
     bool m_set[4], m_auto[4];
     int width, max_width;                /* -1 = non précisé */
     bool flex_col;
+    /* décor */
+    uint8_t bord[4];                     /* épaisseur des bordures : haut, droite, bas, gauche */
+    uint32_t bordc[4];
+    uint32_t bg2;                        /* seconde couleur d'un dégradé (0 : fond uni) */
+    bool grad_v, ombre, centre_v;
+    int justify;                         /* 0 début, 1 centre, 2 espacé, 3 fin, 4 réparti */
+    int interligne;                      /* en % de la taille du texte (hérité) ; 0 : normal */
     /* colonnes : grille (largeur fixe en pixels, ou part « fr ») et rangées flex */
     int grid_n, grid_px[CSS_MAX_COLS], grid_fr[CSS_MAX_COLS];
     int gap, grow, basis;                /* basis : -1 = non précisée */

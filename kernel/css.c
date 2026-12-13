@@ -20,7 +20,9 @@ enum {
     P_COLOR, P_BG, P_DISPLAY, P_FSIZE, P_FWEIGHT, P_MONO, P_ALIGN,
     P_MT, P_MR, P_MB, P_ML, P_PT, P_PR, P_PB, P_PL,
     P_WIDTH, P_MAXW, P_HEIGHT, P_LIST, P_DECO, P_VIS, P_WS, P_TT, P_POS, P_CLIP, P_LEFT, P_TOP,
-    P_FLEXDIR, P_RADIUS, P_OVERFLOW, P_GRIDCOLS, P_FLEXWRAP, P_GAP, P_GROW, P_BASIS, P_SPAN, P_COUNT
+    P_FLEXDIR, P_RADIUS, P_OVERFLOW, P_GRIDCOLS, P_FLEXWRAP, P_GAP, P_GROW, P_BASIS, P_SPAN,
+    P_BWT, P_BWR, P_BWB, P_BWL, P_BCT, P_BCR, P_BCB, P_BCL, P_BST, P_BSR, P_BSB, P_BSL,
+    P_BG2, P_GRADV, P_SHADOW, P_JUSTIFY, P_ITEMS, P_LH, P_COUNT
 };
 enum { U_NONE, U_PX, U_EM, U_REM, U_PCT, U_VW, U_VH, U_AUTO, U_INHERIT };
 
@@ -426,6 +428,72 @@ static bool is_mono_family(const char *v, int n) {
 }
 
 #define NAME(s) kw_eq(name, nl, s)
+/* un mot d'une bordure : épaisseur, trait ou couleur */
+static int bord_trait(const char *w, int n) {                  /* -1 : pas un nom de trait */
+    static const char *const t[] = { "none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset" };
+    for (int i = 0; i < 10; i++) if (kw_eq(w, n, t[i])) return i >= 2;
+    return -1;
+}
+static bool bord_epaisseur(const char *w, int n, int32_t *v, uint8_t *u) {
+    if (kw_eq(w, n, "thin")) { *v = 100; *u = U_PX; return true; }
+    if (kw_eq(w, n, "medium")) { *v = 300; *u = U_PX; return true; }
+    if (kw_eq(w, n, "thick")) { *v = 500; *u = U_PX; return true; }
+    return parse_len(w, n, v, u) && *u != U_AUTO && *v >= 0;
+}
+/* « border: 1px solid red » pour un côté (0 haut, 1 droite, 2 bas, 3 gauche) */
+static void bord_cote(dbuf_t *b, int cote, bool imp, const char *v, int n) {
+    const char *w[5]; int wl[5];
+    int k = split_words(v, n, w, wl, 5);
+    int32_t ep = 300; uint8_t eu = U_PX;
+    int trait = 0;
+    uint32_t col = 0; bool a_col = false;
+    for (int i = 0; i < k; i++) {
+        int t = bord_trait(w[i], wl[i]);
+        int32_t x; uint8_t u; uint32_t cc;
+        if (t >= 0) trait = t;
+        else if (bord_epaisseur(w[i], wl[i], &x, &u)) { ep = x; eu = u; }
+        else if (parse_color(w[i], wl[i], &cc)) { col = cc; a_col = true; }
+    }
+    push(b, P_BWT + cote, imp, eu, ep);
+    push(b, P_BST + cote, imp, U_NONE, trait);
+    push(b, P_BCT + cote, imp, a_col ? U_NONE : U_INHERIT, (int32_t)col);
+}
+/* « border-width: a b c d » et ses cousines */
+static void bord_boite(dbuf_t *b, int quoi, bool imp, const char *v, int n) {
+    const char *w[4]; int wl[4];
+    int k = split_words(v, n, w, wl, 4);
+    if (k < 1) return;
+    static const int idx[4][4] = { {0,0,0,0}, {0,1,0,1}, {0,1,2,1}, {0,1,2,3} };
+    for (int i = 0; i < 4; i++) {
+        const char *x = w[idx[k - 1][i]]; int l = wl[idx[k - 1][i]];
+        if (quoi == 0) { int32_t e; uint8_t u; if (bord_epaisseur(x, l, &e, &u)) push(b, P_BWT + i, imp, u, e); }
+        else if (quoi == 1) { uint32_t cc; if (parse_color(x, l, &cc)) push(b, P_BCT + i, imp, U_NONE, (int32_t)cc); }
+        else { int t = bord_trait(x, l); if (t >= 0) push(b, P_BST + i, imp, U_NONE, t); }
+    }
+}
+/* tout ce qui commence par « border » (sauf border-radius) */
+static bool bordures(dbuf_t *b, const char *name, int nl, bool imp, const char *v, int n) {
+    static const char *const cotes[] = { "top", "right", "bottom", "left" };
+    if (nl < 6 || !kw_eq(name, 6, "border")) return false;
+    const char *r = name + 6;
+    int rl = nl - 6;
+    if (!rl) { for (int i = 0; i < 4; i++) bord_cote(b, i, imp, v, n); return true; }
+    if (kw_eq(r, rl, "-width")) { bord_boite(b, 0, imp, v, n); return true; }
+    if (kw_eq(r, rl, "-color")) { bord_boite(b, 1, imp, v, n); return true; }
+    if (kw_eq(r, rl, "-style")) { bord_boite(b, 2, imp, v, n); return true; }
+    for (int i = 0; i < 4; i++) {
+        int l = strlen(cotes[i]);
+        if (rl < l + 1 || r[0] != '-' || !kw_eq(r + 1, l, cotes[i])) continue;
+        const char *s = r + 1 + l;
+        int sl = rl - 1 - l;
+        if (!sl) bord_cote(b, i, imp, v, n);
+        else if (kw_eq(s, sl, "-width")) { int32_t e; uint8_t u; if (bord_epaisseur(v, n, &e, &u)) push(b, P_BWT + i, imp, u, e); }
+        else if (kw_eq(s, sl, "-color")) { uint32_t cc; if (parse_color(v, n, &cc)) push(b, P_BCT + i, imp, U_NONE, (int32_t)cc); }
+        else if (kw_eq(s, sl, "-style")) { int t = bord_trait(v, n); if (t >= 0) push(b, P_BST + i, imp, U_NONE, t); }
+        return true;
+    }
+    return false;
+}
 static void parse_decl(const css_sheet_t *s, dbuf_t *b, const char *name, int nl, const char *raw, int rl, bool imp) {
     char vb[1024];
     int n = subst(s, raw, rl, vb, sizeof vb, 0);
@@ -446,17 +514,23 @@ static void parse_decl(const css_sheet_t *s, dbuf_t *b, const char *name, int nl
     } else if (NAME("background")) {
         const char *w[12]; int wl[12];
         int k = split_words(v, n, w, wl, 12);
-        uint32_t col = 0; bool found = false;
+        uint32_t col = 0, col2 = 0; bool found = false, degrade_v = true;
         for (int i = 0; i < k && !found; i++) {
             if (parse_color(w[i], wl[i], &col)) found = true;
             else if (kw_has(w[i], wl[i], "gradient(")) {            /* dégradé : on garde sa première couleur */
                 const char *g[12]; int gl[12];
                 const char *in = w[i]; while (*in != '(') in++;
                 int m = split_words(in + 1, wl[i] - (int)(in + 1 - w[i]) - 1, g, gl, 12);
-                for (int j = 0; j < m && !found; j++) if (parse_color(g[j], gl[j], &col)) found = true;
+                for (int j = 0; j < m; j++) {
+                    uint32_t x;
+                    if (parse_color(g[j], gl[j], &x)) { if (!found) col = x; else col2 = x; found = true; }
+                    else if (!found && (kw_has(g[j], gl[j], "90deg") || kw_has(g[j], gl[j], "right") || kw_has(g[j], gl[j], "left") || kw_has(g[j], gl[j], "270deg"))) degrade_v = false;
+                }
             }
         }
         push(b, P_BG, imp, U_NONE, found ? (int32_t)col : 0);
+        push(b, P_BG2, imp, U_NONE, (int32_t)col2);
+        push(b, P_GRADV, imp, U_NONE, degrade_v);
     } else if (NAME("display")) {
         static const struct { const char *k; int d; } t[] = {
             {"none",CSS_D_NONE},{"block",CSS_D_BLOCK},{"inline",CSS_D_INLINE},{"inline-block",CSS_D_INLINE_BLOCK},
@@ -556,6 +630,20 @@ static void parse_decl(const css_sheet_t *s, dbuf_t *b, const char *name, int nl
             if (k > 2 && parse_len(w[2], wl[2], &x, &u)) push(b, P_BASIS, imp, u, x);
         }
     }
+    else if (NAME("box-shadow")) push(b, P_SHADOW, imp, U_NONE, !kw_eq(v, n, "none"));
+    else if (NAME("justify-content")) {
+        int x = kw_has(v, n, "between") ? 2 : kw_has(v, n, "around") || kw_has(v, n, "evenly") ? 4 : kw_has(v, n, "center") ? 1 : kw_has(v, n, "end") ? 3 : 0;
+        push(b, P_JUSTIFY, imp, U_NONE, x);
+    }
+    else if (NAME("align-items")) push(b, P_ITEMS, imp, U_NONE, kw_has(v, n, "center"));
+    else if (NAME("line-height")) {
+        int32_t x; uint8_t u;
+        const char *p = v;
+        if (kw_eq(v, n, "normal")) push(b, P_LH, imp, U_NONE, 0);
+        else if (parse_len(v, n, &x, &u) && u != U_AUTO) push(b, P_LH, imp, u, x);
+        else if (read_num(&p, v + n, &x) && p == v + n) push(b, P_LH, imp, U_NONE, x);           /* « 1.5 » : sans unité */
+    }
+    else if (bordures(b, name, nl, imp, v, n)) {}
     else if (NAME("border-radius")) { const char *w[1]; int wl[1]; if (split_words(v, n, w, wl, 1)) push_len(b, P_RADIUS, imp, w[0], wl[0]); }
     else if (NAME("overflow") || NAME("overflow-y")) push(b, P_OVERFLOW, imp, U_NONE, kw_has(v, n, "hidden") || kw_has(v, n, "clip"));
 }
@@ -1261,6 +1349,7 @@ void css_compute(const css_sheet_t *s, const css_node_t *stack, int depth, const
     out->color = parent->color; out->font_px = parent->font_px; out->weight = parent->weight; out->align = parent->align;
     out->mono = parent->mono; out->list_none = parent->list_none; out->pre = parent->pre; out->upper = parent->upper;
     out->invisible = parent->invisible;
+    out->interligne = parent->interligne;
     out->display = CSS_D_INLINE; out->width = out->max_width = -1;
 
     best_t best[P_COUNT];
@@ -1335,6 +1424,25 @@ void css_compute(const css_sheet_t *s, const css_node_t *stack, int depth, const
     out->basis = -1;
     if (GET(P_BASIS) && d->unit != U_AUTO && d->unit != U_INHERIT) out->basis = to_px(d, fp, container_w, viewport_w);
     if (GET(P_SPAN)) out->toute_la_largeur = d->v;
+    for (int i = 0; i < 4; i++) {
+        if (!(GET(P_BST + i)) || !d->v) continue;            /* pas de trait : pas de bordure */
+        int e = 3;
+        if (GET(P_BWT + i)) e = to_px(d, fp, container_w, viewport_w);
+        out->bord[i] = e < 0 ? 0 : e > 12 ? 12 : e;
+        out->bordc[i] = out->color;
+        if (GET(P_BCT + i) && d->unit != U_INHERIT) out->bordc[i] = (uint32_t)d->v;
+        if ((out->bordc[i] >> 24) < 8) out->bord[i] = 0;
+    }
+    if (GET(P_BG2)) out->bg2 = (uint32_t)d->v;
+    if (GET(P_GRADV)) out->grad_v = d->v;
+    if (GET(P_SHADOW)) out->ombre = d->v;
+    if (GET(P_JUSTIFY)) out->justify = d->v;
+    if (GET(P_ITEMS)) out->centre_v = d->v;
+    if (GET(P_LH)) {
+        int pc = d->unit == U_NONE ? d->v : d->unit == U_PCT ? d->v / 100 : d->unit == U_EM ? d->v
+                 : fp ? to_px(d, fp, container_w, viewport_w) * 100 / fp : 0;
+        out->interligne = pc < 0 ? 0 : pc > 250 ? 250 : pc;
+    }
     if (GET(P_POS)) out->hors_flux = d->v != 0;
     if (out->display == CSS_D_GRID && GET(P_GRIDCOLS)) pistes(s->pool + d->v, out, out->width > 0 ? out->width : container_w, viewport_w);
     if (GET(P_RADIUS)) out->radius = to_px(d, fp, container_w, viewport_w);

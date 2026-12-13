@@ -733,7 +733,11 @@ static void peindre(window_t *w, surface_t *s, rect_t cl) {
     if (c->palette) palette(c, s, cl);
 
     char t[64];
-    snprintf(t, sizeof t, "%s - BTNav", page_titre(b)[0] ? page_titre(b) : "Nouvel onglet");
+    const char *titre = page_titre(b)[0] ? page_titre(b) : "Nouvel onglet";
+    int l = 0;
+    while (titre[l] && l < (int)sizeof t - 10) l++;
+    while (l && ((uint8_t)titre[l] & 0xC0) == 0x80) l--;          /* jamais au milieu d'une lettre accentuée */
+    snprintf(t, sizeof t, "%.*s - BTNav", l, titre);
     if (strcmp(t, w->title)) { strncpy(w->title, t, sizeof w->title); wm_dirty(); }   /* la barre de titre est déjà peinte */
 }
 
