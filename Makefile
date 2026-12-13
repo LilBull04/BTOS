@@ -18,7 +18,11 @@ EXES := build/rootfs/Programmes/bonjour.exe build/rootfs/Programmes/fenetre.exe
 all: build/btos.iso
 
 # la bibliothèque écrite en JavaScript est rangée dans un tableau C
-kernel/js_prelude.h kernel/js_dom_js.h &: kernel/prelude.js kernel/dom.js tools/prelude.py
+# (deux règles simples : « &: » demande un make récent)
+kernel/js_prelude.h: kernel/prelude.js tools/prelude.py
+	python3 tools/prelude.py
+
+kernel/js_dom_js.h: kernel/dom.js tools/prelude.py
 	python3 tools/prelude.py
 
 build/js.o: kernel/js_prelude.h kernel/js_dom_js.h
