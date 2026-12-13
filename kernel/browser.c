@@ -1373,7 +1373,8 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
     h.title = b->title;
     js_t *js = 0;
     int ok = 0, bad = 0, scripts = 0, ext = 0, scripts_vus = 0;
-    bool dom = false;
+    bool dom = false, trop_long = false;
+    uint32_t temps_js = 0;
     char first_err[160] = "";
     char *res = 0; int rlen = 0, rcap = 0;
     int copied = 0;
@@ -1395,7 +1396,7 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         scripts++;
         if (!js) {
             js = js_new(96u << 20, &h); if (!js) js = js_new(32u << 20, &h); if (!js) break;
-            js_set_limit(js, 20000000);
+            js_set_limit(js, 8000000);
             dom_appel_t a = { js, html, len, b->url, false, 0, 0 };
             kjs_sur_pile(sp_charger, &a);
             dom = a.ok;
@@ -1404,22 +1405,26 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         uint8_t *dl = 0;
         if (src[0]) {                                     /* script externe : seulement s'il est raisonnable */
             char u[512], host[256], path[400]; int port; bool https;
-            if (ext >= 8 || !url_resolve(b->url, src, u, sizeof u) || !url_split(u, host, &port, path, &https)) { i = end - 1; continue; }
+            if (ext >= 6 || !url_resolve(b->url, src, u, sizeof u) || !url_split(u, host, &port, path, &https)) { i = end - 1; continue; }
             ext++;
             snprintf(b->status, sizeof b->status, "Chargement d'un script (%s)...", host);
             wm_dirty(); wm_pump();
             http_resp_t r;
             bool got = http_get(host, port, path, https, &r);
             if (!wm_alive(w)) { if (got) kfree(r.body); break; }
-            if (!got || r.status != 200 || r.len > 600000) { if (got) kfree(r.body); i = end - 1; continue; }
+            if (!got || r.status != 200 || r.len > 450000) { if (got) kfree(r.body); i = end - 1; continue; }
             dl = r.body; code = (char *)r.body; clen = r.len;
         }
         snprintf(b->status, sizeof b->status, "Exécution de JavaScript (%d)...", scripts);
         wm_dirty();
         pc->olen = 0;
         char err[200];
+        if (temps_js > 1500) { if (dl) kfree(dl); trop_long = true; break; }          /* 15 s de scripts au plus */
         if (dom) js_dom_script(js, scripts_vus - 1);
-        if (kjs_run(js, code, clen, 0, 0, err, sizeof err)) ok++;
+        uint32_t debut_js = ticks;
+        bool reussi = kjs_run(js, code, clen, 0, 0, err, sizeof err);
+        temps_js += ticks - debut_js;
+        if (reussi) ok++;
         else { bad++; if (!first_err[0]) snprintf(first_err, sizeof first_err, "%s", err); }
         if (dl) kfree(dl);
         if (!wm_alive(w)) break;
@@ -1440,7 +1445,8 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
         char *neuf = a.r;
         int n = a.n;
         if (res) kfree(res);
-        if (bad) snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d/%d scripts exécutés (%s)", ok, ok + bad, first_err);
+        if (trop_long) snprintf(b->js_status, sizeof b->js_status, "JavaScript arrêté après 15 s (%d scripts exécutés) : la page est affichée telle quelle", ok);
+        else if (bad) snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d/%d scripts exécutés (%s)", ok, ok + bad, first_err);
         else snprintf(b->js_status, sizeof b->js_status, "JavaScript : %d script%s exécuté%s", ok, ok > 1 ? "s" : "", ok > 1 ? "s" : "");
         if (neuf) {                              /* par prudence : un script raté ne doit pas vider la page */
             int avant, apres, s1, s2;
