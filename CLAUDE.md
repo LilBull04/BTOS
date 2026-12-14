@@ -98,3 +98,9 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - `make` : construit `build/btos.iso`
 - `make run` : lance dans QEMU (journal du noyau sur le terminal via le port série)
 - `make fonts` : régénère les polices (Python + Pillow)
+
+## Dessin et vitesse
+
+- Une nouvelle icône ne doit pas changer avec le temps : `draw_icon` la garde en mémoire.
+- Redessin partiel (wm.c, `zone`) : seulement quand le pointeur déplace, redimensionne ou survole ; au moindre doute, `wm_dirty()` redessine tout. Un nouveau code qui écrit dans `screen.px` doit respecter `screen.clip`.
+- Après un changement de dessin : comparer avec `essais/comparer.py`.
