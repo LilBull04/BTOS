@@ -36,6 +36,11 @@ static void zone_tas(const multiboot_info_t *mb, uintptr_t libre, uintptr_t *deb
 }
 
 /* écran de démarrage : le logo et une barre qui avance */
+#ifdef BANC
+#define ETAPE(nom) kprintf("ETAPE %s : %u ms depuis le lancement de l'horloge\n", nom, ticks * 10)
+#else
+#define ETAPE(nom) ((void)0)
+#endif
 static void demarrage(int pourcent) {
     fill_rect(&screen, 0, 0, screen.w, screen.h, RGB(10, 12, 24));
     logo_dessiner(&screen, screen.w / 2 - 90, screen.h / 2 - 150, 180);
@@ -80,16 +85,22 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     mouse_init();
     __asm__ volatile("sti");
 
+    ETAPE("pilotes");
     demarrage(45);
     net_init();
+    ETAPE("reseau");
     demarrage(70);
     int son = snd_init();
     kprintf(son == 2 ? "Son : Intel HD Audio\n" : son ? "Son : AC97\n" : "Son : aucune carte\n");
     demarrage(90);
+    ETAPE("son");
     wm_init();
+    ETAPE("bureau pret");
     static const int carillon[] = { 523, 659, 784, 1047, 0 };
     son_notes(carillon, 130);
-    disk_scan_usb();                            /* USB : claviers, souris et clés (après sti : il faut l'horloge) */
+    ETAPE("carillon");
+    disk_scan_usb();
+    ETAPE("usb");                            /* USB : claviers, souris et clés (après sti : il faut l'horloge) */
     wm_add_idle(usb_poll);
     net_idle = wm_pump;
     wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");
