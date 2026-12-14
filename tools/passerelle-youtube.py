@@ -172,6 +172,71 @@ def page_video(vid, q, hote):
             + (f"<h2>Plus de vidéos de {esc(d.get('channel'))}</h2>" + liste(autres, hote) if autres else ""))
 
 
+# ------------------------------------------------------------------ données pour la vue YouTube de BTOS
+# Format texte très simple (BTOS n'a pas d'analyseur JSON dans le noyau) :
+#   première ligne « BTYT1 », puis une ligne par élément, champs séparés par des tabulations :
+#   T titre_page | Q recherche | V id titre chaîne vues durée | P url_flux largeur hauteur durée_s
+#   I id titre chaîne vues date qualité | D ligne_de_description
+
+
+# caractères absents des polices de BTOS : remplacés, ou retirés (émojis, symboles)
+REMPLACE = {"€": "EUR", "…": "...", "’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "•": "-", "\u00a0": " "}
+
+
+def nettoie(t):
+    out = []
+    for ch in t:
+        if ch in REMPLACE:
+            out.append(REMPLACE[ch])
+        elif ord(ch) > 0xFFFF or 0x2190 <= ord(ch) <= 0x2BFF or ord(ch) in (0x200D, 0xFE0F, 0x20E3):
+            continue
+        else:
+            out.append(ch)
+    return "".join(out).strip() if len(out) != len(t) else "".join(out)
+
+
+def champ(x):
+    return nettoie(str(x if x is not None else "")).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def ligne(*champs):
+    return "\t".join(champ(c) for c in champs) + "\n"
+
+
+def api_cartes(entrees):
+    list(pool.map(miniature, [e["id"] for e in entrees]))      # miniatures préparées en parallèle
+    return "".join(ligne("V", e["id"], e.get("title"), e.get("channel") or e.get("uploader"),
+                         vues(e.get("view_count")), duree(e.get("duration"))) for e in entrees)
+
+
+def api(chemin, a, hote):
+    if chemin == "/results":
+        q = a.get("search_query", "") or "tendances"
+        return "BTYT1\n" + ligne("T", f"{q} - YouTube") + ligne("Q", q) + api_cartes(recherche(q, 16))
+    if chemin == "/watch" and a.get("v"):
+        vid, q = a["v"], a.get("q", "moyenne")
+        if q not in QUALITES:
+            q = "moyenne"
+        d = infos(vid)
+        autres = []
+        try:
+            if d.get("channel"):
+                autres = [e for e in recherche(d["channel"], 11) if e["id"] != vid][:10]
+        except Exception:
+            pass
+        w = QUALITES[q][0]
+        date = d.get("upload_date") or ""
+        if len(date) == 8:
+            date = f"{date[6:]}/{date[4:6]}/{date[:4]}"
+        out = ("BTYT1\n" + ligne("T", f"{d.get('title')} - YouTube")
+               + ligne("P", f"http://{hote}/stream?v={vid}&q={q}", max(640, w), max(360, w * 9 // 16), int(d.get("duration") or 0))
+               + ligne("I", vid, d.get("title"), d.get("channel") or d.get("uploader"), vues(d.get("view_count")), date, q))
+        for l in (d.get("description") or "").splitlines()[:80]:
+            out += ligne("D", l)
+        return out + api_cartes(autres)
+    return "BTYT1\n" + ligne("T", "YouTube") + ligne("Q", "") + api_cartes(recherche("tendances france", 16))
+
+
 # ------------------------------------------------------------------ flux vidéo
 def flux(sortie, vid, q, ar, debut):
     d = infos(vid)
@@ -287,6 +352,8 @@ class Gestion(BaseHTTPRequestHandler):
         try:
             if u.path == "/ping":
                 return self.envoyer(200, "text/plain", b"BTOS-passerelle 1")
+            if u.path.startswith("/api/"):
+                return self.envoyer(200, "text/plain; charset=utf-8", api(u.path[4:], a, hote).encode())
             if u.path == "/thumb":
                 jpg = miniature(a.get("v", ""))
                 return self.envoyer(200, "image/jpeg", jpg) if jpg else self.envoyer(404, "text/plain", b"pas de miniature")

@@ -1,9 +1,13 @@
 /* BTOS — petite bibliothèque C du noyau (écrite de zéro) */
 #include "kernel.h"
+#include "plantage.h"
 
 void *memset(void *d, int c, size_t n) {
-    uint8_t *p = d;
-    while (n--) *p++ = (uint8_t)c;
+    void *p = d;
+    uint32_t v = (uint8_t)c * 0x01010101u;
+    size_t mots = n >> 2, reste = n & 3;
+    __asm__ volatile("cld; rep stosl" : "+D"(p), "+c"(mots) : "a"(v) : "memory");
+    __asm__ volatile("rep stosb" : "+D"(p), "+c"(reste) : "a"(v) : "memory");
     return d;
 }
 
@@ -17,8 +21,11 @@ void *memcpy(void *d, const void *s, size_t n) {
 
 void *memmove(void *d, const void *s, size_t n) {
     uint8_t *dp = d; const uint8_t *sp = s;
-    if (dp < sp) { while (n--) *dp++ = *sp++; }
-    else { dp += n; sp += n; while (n--) *--dp = *--sp; }
+    if (dp <= sp || dp >= sp + n) memcpy(d, s, n);              /* vers l'avant : sans danger */
+    else {                                                       /* recouvrement : depuis la fin */
+        dp += n - 1; sp += n - 1;
+        __asm__ volatile("std; rep movsb; cld" : "+D"(dp), "+S"(sp), "+c"(n) :: "memory");
+    }
     return d;
 }
 
@@ -149,12 +156,13 @@ void kprintf(const char *fmt, ...) {
     __builtin_va_list ap; __builtin_va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     __builtin_va_end(ap);
-    for (char *p = buf; *p; p++) { if (*p == '\n') serial_putc('\r'); serial_putc(*p); }
+    for (char *p = buf; *p; p++) { plantage_journal(*p); if (*p == '\n') serial_putc('\r'); serial_putc(*p); }
 }
 
 void panic(const char *msg) {
     kprintf("\n*** PANIQUE NOYAU : %s ***\n", msg);
     __asm__ volatile("cli");
+    plantage_afficher(msg);
     for (;;) __asm__ volatile("hlt");
 }
 

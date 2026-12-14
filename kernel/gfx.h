@@ -4,7 +4,7 @@
 #include "font.h"
 
 typedef struct { int x, y, w, h; } rect_t;
-typedef struct { int w, h; uint32_t *px; rect_t clip; } surface_t;
+typedef struct { int w, h; uint32_t *px; rect_t clip; int nuit; /* apparence sombre pour une application claire */ } surface_t;
 
 #define RGB(r, g, b)     (0xFF000000u | ((r) << 16) | ((g) << 8) | (b))
 #define RGBA(r, g, b, a) (((uint32_t)(a) << 24) | ((r) << 16) | ((g) << 8) | (b))
@@ -15,7 +15,13 @@ extern const font_t *font_ui, *font_bold, *font_mono, *font_big, *font_h2;
 void gfx_init(multiboot_info_t *mb);
 void gfx_present(void);           /* copie le tampon vers l'écran réel */
 void gfx_present_rect(int x, int y, int w, int h);
+void gfx_present_zone(rect_t r);  /* gfx_present limité à une zone */
+void gfx_limiter(rect_t r);       /* ne plus dessiner à l'écran en dehors de cette zone */
+void gfx_liberer(void);
 void gfx_fb_plot(int x, int y, uint32_t c);
+/* changement de résolution (carte « BGA » de QEMU / Bochs / VirtualBox) ; faux si impossible */
+bool gfx_can_set_mode(void);
+bool gfx_set_mode(int w, int h);
 
 surface_t *surface_new(int w, int h);
 void surface_free(surface_t *s);

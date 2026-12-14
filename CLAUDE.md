@@ -20,19 +20,47 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - Mémoire : `kmalloc/kfree` (mem.c), tas après le noyau et l'initrd.
 - Affichage : tout est redessiné dans `screen` (tampon hors écran) puis copié par `gfx_present()`.
 - Fenêtres : `window_t` avec des fonctions `paint`, `key`, `mouse`. Une app = une fonction `app_xxx()` dans apps.c.
-- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Écriture en RAM seulement.
+- Fichiers : archive TAR chargée en RAM par GRUB (`rootfs/` → `C:\`). Si BTOS est installé sur un disque ATA
+  (install.c), les fichiers de la partition FAT32 sont chargés par-dessus au démarrage et chaque `vfs_write`,
+  `vfs_remove`, `vfs_mkdir` est aussi écrit sur le disque (`vfs_set_store`). `\Systeme` vient toujours de l'archive.
+- Disque : ata.c (IDE en PIO, sans IRQ, + liste commune des disques), ahci.c (SATA/AHCI par DMA, emplacement de
+  commande 0, sans IRQ ; adresses physiques = adresses du noyau : la pagination est à l'identique, voir pagination.c, et la page 0 est interdite), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat),
+  exfat.c (exFAT, appelé par les fonctions `fat_*` quand le volume est en exFAT ; testé sur PC contre le pilote exFAT
+  du noyau Linux monté par udisks : `tests/exfat/lancer.sh`, et vérifié par `tests/exfat/verif.py`).
+  Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le
+  noyau ELF et l'initrd, mode VESA, infos Multiboot), noyau au secteur 64, partition FAT32 à partir du secteur 32768 (16 Mo).
+  L'installation est BIOS (Legacy) seulement ; le CD ou la clé démarrent aussi en UEFI (grub-efi-amd64-bin). Pas de NVMe.
+- USB : usb.c (xHCI sans IRQ ; hubs USB 2 et 1.1 en cascade, 5 étages, avec « route string » et TT ; pas la partie
+  SuperSpeed des hubs USB 3) : claviers et souris en protocole « boot » (rapports traduits en codes PS/2
+  et passés à `kbd_inject` / `mouse_inject`, répétition des touches faite par logiciel, lus par `usb_poll` à chaque
+  tour de boucle) et clés USB Bulk-Only/SCSI. Démarré automatiquement après `wm_init` (il faut l'horloge) ; la
+  commande `usb` cherche les clés branchées depuis (aussi sur les hubs). Pas de détection du débranchement. La clé FAT32 ou exFAT apparaît dans `C:\USB` (fichiers chargés en mémoire, 96 Mo au plus) ;
+  `install.c` aiguille les écritures : `/USB/...` → clé, le reste → disque d'installation. Test : `-device qemu-xhci
+  -device usb-storage` (voir docs/FEUILLE-DE-ROUTE.md). Test SATA : `qemu-system-i386 -machine q35 ...`. Le noyau et le chargeur sont copiés dans l'initrd
+  (`\Systeme\noyau.elf`, `\Systeme\demarrage\`) par le Makefile pour que l'installateur les trouve.
 - .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
   **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.
   Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
-- Réseau : net.c (RTL8139 interrogée en boucle, pas d'IRQ). Les attentes réseau appellent `net_idle` (= `wm_pump`)
+- Son : son.c (AC97) et son_hda.c (Intel HD Audio), même interface son.h. Arrêt : acpi.c.
+- Réseau : net.c (RTL8139) et e1000.c (Intel PRO/1000), interrogées en boucle, pas d'IRQ. Les attentes réseau appellent `net_idle` (= `wm_pump`)
   pour que l'interface reste fluide. TCP client : une seule connexion à la fois.
 - HTTPS : crypto.c (primitives testées contre les vecteurs de référence) + tls.c (TLS 1.3 client). `http_get(..., https, ...)`.
-  Les certificats ne sont PAS encore vérifiés : ne jamais présenter la connexion comme « sûre » dans l'interface.
+  Les certificats sont vérifiés (x509.c, pk.c, racines.h), sans révocation ; code non relu par une personne.
 - Navigateur : browser.c, analyse HTML tolérante → liste de « runs » (morceaux de texte positionnés), recalculée si la largeur change.
+- Page web : jsdom.h lit le HTML en arbre, dom.js offre le DOM, les clics et fetch ; `data-btclic="n"` marque les zones cliquables, la dernière page reste vivante (`vivant` dans browser.c).
+- prelude.js et dom.js deviennent des tableaux C avec `python3 tools/prelude.py` (fait par `make`). Ils sont lus par le moteur lui-même : y vérifier avec `tests/js/examen.py`.
+- Générateurs et async : une pile par fonction suspendue (coro.h). Ne pas garder de valeurs dans des tampons partagés à travers un `yield`.
+- Pas de ramasse-miettes : ne rien réserver dans l'arène à chaque appel ou à chaque tour de boucle.
+- Expressions régulières : regex.c (aussi sans noyau). Toute commande qui compile js.c sur PC doit ajouter regex.c.
+- `var` est « hissé » dans la fonction ; l'analyse en avance (`arrow_ahead`) ne doit rien allouer (`lex_t.muet`).
 - JavaScript : js.c (sans dépendance au noyau, testable sur PC avec `tests/js/lancer.sh`). Mémoire en « arène »
   libérée d'un coup ; limites : 8 millions d'étapes, 70 appels imbriqués. Dans le noyau, toujours passer par
   `kjs_run()` (jsrun.c) qui utilise une pile dédiée de 4 Mo.
-- YouTube : browser.c extrait `ytInitialData` / `ytInitialPlayerResponse` et les fait exécuter avec
+- YouTube (v0.9) : si la passerelle du PC répond (10.0.2.2:8090, tools/passerelle-youtube.py, yt-dlp + ffmpeg),
+  youtube.com est demandé en `/api/...` (texte « BTYT1 », champs séparés par des tabulations) et dessiné par la
+  « vue YouTube » de browser.c (`yt_parse`, `yt_render`, `yt_click`). Vidéo : video.c lit le flux BTV1 (TCP n° 3).
+  Exception à « tout de zéro » : yt-dlp et ffmpeg tournent sur le PC, jamais dans le noyau.
+- YouTube sans passerelle : browser.c extrait `ytInitialData` / `ytInitialPlayerResponse` et les fait exécuter avec
   `rootfs/Systeme/youtube.js` (pages de test dans `tests/youtube/`, sortie identique sous Node.js).
 - TCP : plusieurs connexions (emplacements). `tcp_use(n)` choisit la connexion courante ; le navigateur utilise
   l'emplacement 0, l'écran distant le 1. Toujours restaurer l'emplacement précédent.
@@ -46,6 +74,14 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - Curseur : dessiné directement dans le framebuffer (`gfx_fb_plot`), jamais dans `screen`. Un mouvement de souris
   sans changement visuel ne déclenche pas de recomposition : les fenêtres peuvent fournir `hover()` pour le signaler.
 - Chaînes : UTF-8 dans le code ; les octets Latin-1 isolés (claviers, .exe) sont aussi acceptés par `utf8_next`.
+
+## Le bureau (ajouts de décembre 2026, session de ROUDERGUENathan)
+
+- Une préférence : un champ dans `prefs_t` (`systeme.h`), une ligne dans `CLES` (`systeme.c`), puis `prefs_enregistrer()`. Couleurs : `theme_ui()` et `accent()`, jamais de couleur de fond en dur dans une nouvelle application.
+- Une application : sa fonction `app_xxx()` dans `wm.h`, une icône (`ICON_XXX`, dessinée dans `wm.c`), une entrée dans `APPS` (`surcouches.c`), sa cible dans `wm_lancer`. Si elle suit le thème elle-même, l'ajouter à la liste qui désactive `screen.nuit` dans `paint_window`.
+- `surface_t.nuit` assombrit automatiquement les applications dessinées en clair (Terminal, Bloc-notes, installateur, BTIA).
+- Les clics droits arrivent aux fenêtres en `EV_DROIT`. Raccourcis : `KEY_*` dans `kernel.h`, produits par `drivers.c`.
+- BTNav : `btnav.c` dessine toute l'interface ; `browser.c` ne garde que le moteur de page (`btnav.h`). Un seul chargement réseau à la fois (la pile n'est pas réentrante).
 
 ## Conventions
 - C11 (gnu11), freestanding, pas de bibliothèque standard : utiliser lib.c.
@@ -62,3 +98,9 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - `make` : construit `build/btos.iso`
 - `make run` : lance dans QEMU (journal du noyau sur le terminal via le port série)
 - `make fonts` : régénère les polices (Python + Pillow)
+
+## Dessin et vitesse
+
+- Une nouvelle icône ne doit pas changer avec le temps : `draw_icon` la garde en mémoire.
+- Redessin partiel (wm.c, `zone`) : seulement quand le pointeur déplace, redimensionne ou survole ; au moindre doute, `wm_dirty()` redessine tout. Un nouveau code qui écrit dans `screen.px` doit respecter `screen.clip`.
+- Après un changement de dessin : comparer avec `essais/comparer.py`.

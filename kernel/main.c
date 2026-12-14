@@ -1,9 +1,54 @@
 /* BTOS — fonction principale du noyau */
+#include "disk.h"
 #include "wm.h"
 #include "vfs.h"
 #include "net.h"
+#include "son.h"
+#include "acpi.h"
+#include "pagination.h"
+#include "logo.h"
+#include "gfx.h"
+#include "creation.h"
+#include "agenda.h"
 
 extern uint8_t kernel_end[];
+
+/* une zone de la carte mémoire Multiboot (« size » ne compte pas dans la taille annoncée) */
+typedef struct { uint32_t size; uint64_t addr, len; uint32_t type; } __attribute__((packed)) zone_t;
+
+/* Où mettre le tas. En UEFI la mémoire est découpée : « mem_upper » s'arrête au premier trou, parfois après
+ * quelques Mo seulement. On prend donc la plus grande zone libre de la carte mémoire (sous 1 Go). */
+static void zone_tas(const multiboot_info_t *mb, uintptr_t libre, uintptr_t *debut, uintptr_t *fin) {
+    uint64_t haut = 0x100000 + (uint64_t)mb->mem_upper * 1024;
+    *debut = libre;
+    *fin = haut > 0x40000000 ? 0x40000000 : (uintptr_t)haut;
+    if (!(mb->flags & 64)) return;
+    uintptr_t meilleur = *fin > libre ? *fin - libre : 0;
+    for (uint32_t a = mb->mmap_addr; a < mb->mmap_addr + mb->mmap_length;) {
+        const zone_t *z = (const zone_t *)(uintptr_t)a;
+        a += z->size + 4;
+        if (z->type == 3 || z->type == 4) acpi_zone(z->addr, z->len);    /* tables ACPI */
+        if (z->type != 1 || z->addr >= 0x40000000) continue;            /* 1 : mémoire libre */
+        uint64_t d = z->addr > libre ? z->addr : libre, f = z->addr + z->len;
+        if (f > 0x40000000) f = 0x40000000;
+        if (f > d && f - d > meilleur) { meilleur = (uintptr_t)(f - d); *debut = (uintptr_t)d; *fin = (uintptr_t)f; }
+    }
+}
+
+/* écran de démarrage : le logo et une barre qui avance */
+#ifdef BANC
+#define ETAPE(nom) kprintf("ETAPE %s : %u ms depuis le lancement de l'horloge\n", nom, ticks * 10)
+#else
+#define ETAPE(nom) ((void)0)
+#endif
+static void demarrage(int pourcent) {
+    fill_rect(&screen, 0, 0, screen.w, screen.h, RGB(10, 12, 24));
+    logo_dessiner(&screen, screen.w / 2 - 90, screen.h / 2 - 150, 180);
+    int l = 220, x = (screen.w - l) / 2, y = screen.h / 2 + 90;
+    fill_round(&screen, x, y, l, 6, 3, RGB(40, 44, 70));
+    fill_round(&screen, x, y, l * pourcent / 100 < 6 ? 6 : l * pourcent / 100, 6, 3, RGB(120, 170, 255));
+    gfx_present();
+}
 
 void kmain(uint32_t magic, multiboot_info_t *mb) {
     serial_init();
@@ -11,6 +56,7 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     if (magic != 0x2BADB002) panic("pas demarre par un chargeur Multiboot");
 
     cpu_init();
+    pagination_init();              /* à partir d'ici, un pointeur nul plante au lieu de corrompre */
 
     /* la mémoire libre commence après le noyau et les modules chargés par GRUB */
     uintptr_t free_start = (uintptr_t)kernel_end;
@@ -21,22 +67,48 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
         initrd_len = m[0].end - m[0].start;
         for (uint32_t i = 0; i < mb->mods_count; i++) if (m[i].end > free_start) free_start = m[i].end;
     }
-    uintptr_t mem_end = 0x100000 + (uintptr_t)mb->mem_upper * 1024;
-    if (mem_end > 0x40000000) mem_end = 0x40000000;
-    heap_init((free_start + 0xFFFF) & ~0xFFFFu, mem_end);
+    static multiboot_info_t infos;
+    infos = *mb;                                    /* le tas peut recouvrir ce que GRUB nous a laissé */
+    mb = &infos;
+    uintptr_t debut, fin;
+    zone_tas(mb, free_start, &debut, &fin);
+    heap_init((debut + 0xFFFF) & ~0xFFFFu, fin);
     kprintf("Memoire : %u Mo disponibles\n", heap_total() >> 20);
 
     if (initrd) vfs_init(initrd, initrd_len);
+    storage_init(initrd, initrd_len);           /* C:\ enregistré sur disque si BTOS y est installé */
     gfx_init(mb);
+    demarrage(20);
 
     timer_init();
     kbd_init();
     mouse_init();
     __asm__ volatile("sti");
 
+    ETAPE("pilotes");
+    demarrage(45);
     net_init();
+    ETAPE("reseau");
+    demarrage(70);
+    int son = snd_init();
+    kprintf(son == 2 ? "Son : Intel HD Audio\n" : son ? "Son : AC97\n" : "Son : aucune carte\n");
+    demarrage(90);
+    ETAPE("son");
     wm_init();
+    ETAPE("bureau pret");
+    static const int carillon[] = { 523, 659, 784, 1047, 0 };
+    son_notes(carillon, 130);
+    ETAPE("carillon");
+    disk_scan_usb();
+    ETAPE("usb");                            /* USB : claviers, souris et clés (après sti : il faut l'horloge) */
+    wm_add_idle(usb_poll);
     net_idle = wm_pump;
     wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");
+    {                                               /* rappel de l'agenda du jour */
+        int an, mois, jour;
+        wm_aujourdhui(&an, &mois, &jour);
+        const char *ev = agenda_premier(an, mois, jour);
+        if (ev) { char t[120]; snprintf(t, sizeof t, "Aujourd'hui : %s", ev); wm_notify(t); }
+    }
     wm_run();
 }

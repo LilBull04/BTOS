@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Essai des clics</title></head><body>
+<h1>Les boutons répondent</h1>
+<p>Compteur : <b id="n">0</b></p>
+<p><button id="plus">Ajouter un</button></p>
+<p><button onclick="document.getElementById('panneau').style.display = ''">Ouvrir le menu</button></p>
+<div id="panneau" style="display:none"><ul><li>Accueil</li><li>Contact</li></ul></div>
+<p><a href="#" id="lien">Changer le titre</a></p>
+<p><a href="j.html">Page suivante</a></p>
+<p><input id="nom" placeholder="Ton prénom"> <button id="ok">Dire bonjour</button></p>
+<p id="salut"></p>
+<script>
+document.getElementById("ok").onclick = function () { document.getElementById("salut").textContent = "Bonjour " + document.getElementById("nom").value + " !"; };
+var n = 0;
+document.getElementById('plus').addEventListener('click', function () { n++; document.getElementById('n').textContent = n; });
+document.addEventListener('click', function (e) { if (e.target.id === 'lien') { e.preventDefault(); document.querySelector('h1').textContent = 'Titre changé par un clic'; } });
+</script>
+</body></html>

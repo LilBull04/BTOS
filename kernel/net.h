@@ -5,6 +5,7 @@
 typedef struct {
     bool up;                 /* carte détectée */
     bool configured;         /* adresse obtenue par DHCP */
+    bool avion;              /* mode avion : plus rien n'est envoyé */
     uint8_t mac[6];
     uint32_t ip, mask, gateway, dns;   /* ordre réseau (big-endian) */
     const char *card;
@@ -35,8 +36,9 @@ bool tcp_read_exact(uint8_t *dst, int n, int timeout_ms);
 void tcp_close(void);
 
 /* HTTP */
-typedef struct { int status; char location[512]; char ctype[64]; uint8_t *body; int len; char error[128]; } http_resp_t;
+typedef struct { int status; char location[2048]; char ctype[64]; uint8_t *body; int len; char error[128]; } http_resp_t;
 extern const char *http_cookie, *http_ua;   /* en-têtes facultatifs pour la prochaine requête */
+extern int http_wait_ms;                    /* silence toléré en HTTP (ms) ; 0 = 8 s par défaut */
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 
 /* attente « active » qui garde l'interface réactive pendant les opérations réseau */

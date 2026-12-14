@@ -27,3 +27,12 @@ bool kjs_run(js_t *j, const char *src, int len, char *res, int rmax, char *err, 
     busy = false;
     return r.ok;
 }
+
+/* pour les autres fonctions du moteur qui exécutent des scripts (chargement du DOM, clics...) */
+void kjs_sur_pile(void (*f)(void *), void *arg) {
+    if (!stack) stack = kmalloc(JS_STACK);
+    if (busy || !stack) { f(arg); return; }
+    busy = true;
+    call_on_stack(f, arg, stack + JS_STACK);
+    busy = false;
+}

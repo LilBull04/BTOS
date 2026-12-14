@@ -13,14 +13,16 @@ de **vrais programmes Windows (.exe)**.
 - **Moteur graphique maison** : anti-crénelage, coins arrondis, ombres, flou, texte lissé.
 - **Bureau « verre »** : fenêtres déplaçables, redimensionnables, agrandir/réduire/fermer, dock, menu Démarrer (bouton prisme ou touche Windows), icônes du bureau, horloge.
 - **Réseau maison** : pilote de carte Realtek RTL8139, pile TCP/IP écrite de zéro (Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.1). Commandes `reseau` et `ping` (latence à la milliseconde, utile pour les jeux en ligne).
-- **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Les sites https s'ouvrent (cadenas orange : chiffré, certificat pas encore vérifié).
+- **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Le certificat du site est vérifié (RSA et ECDSA, autorités racines) : cadenas vert, connexion refusée sinon.
 - **Moteur JavaScript écrit de zéro** : variables, fonctions et fermetures, objets, tableaux, classes et héritage, déstructuration, gabarits, exceptions, JSON, Math… Il donne les mêmes résultats que Node.js sur nos tests (`tests/js/`). Console dans le Terminal (`js`) et scripts des pages web (`document.write`, `getElementById`, `alert`).
 - **BTIA, l'IA de BTOS** : fenêtre de discussion (réponses en direct, historique, choix du modèle) et commande `ia` dans le Terminal. L'IA tourne sur le PC avec Ollama ; rien ne part sur Internet. BTIA **agit sur tout BTOS** grâce à 13 outils : lire/écrire/supprimer des fichiers, lancer des commandes du Terminal, exécuter du JavaScript, ouvrir des applications, fichiers et pages web, lister/fermer des fenêtres, changer le fond d'écran, le clavier ou le fuseau, infos système, notifications, éteindre/redémarrer. Supprimer, éteindre et redémarrer demandent ta confirmation.
 - **Écran distant (vrai YouTube)** : client VNC écrit de zéro. BTOS affiche en direct l'écran d'un vrai Chrome lancé sur le PC hôte et lui envoie souris, molette et clavier. C'est Chrome (sur le PC) qui affiche YouTube : BTOS montre son écran. Voir « Le vrai YouTube » plus bas.
 - **YouTube version BTOS** : le moteur JavaScript de BTOS exécute les données que YouTube place dans ses pages (`ytInitialData`), puis le script `/Systeme/youtube.js` construit la page : recherche (tapez `yt` suivi de mots-clés), miniatures, titres, chaînes, vues, page vidéo avec description et suggestions. La lecture des vidéos demandera un décodeur vidéo.
 - **Images JPEG** décodées par BTOS et affichées dans les pages (coins arrondis, cliquables).
-- **Navigateur web BTOS** : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
+- **BTNav**, le navigateur de BTOS : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
 - **Fluidité** : le curseur est dessiné directement à l'écran, un mouvement de souris ne recompose plus tout le bureau.
+- **Matériel des PC récents** : démarrage BIOS et UEFI 64 bits, extinction et redémarrage ACPI, réseau Realtek RTL8139 et Intel PRO/1000, son AC97 et Intel HD Audio, disques IDE et SATA, clavier, souris et clés USB.
+- **Réglages rapides** (en haut à droite) : volume, luminosité, mode nuit, style, clavier, mode avion, verrouillage, arrêt.
 - **Applications** : Terminal, Fichiers, Navigateur, Bloc-notes, À propos.
 - **Programmes Windows (.exe)** : chargeur PE32 + 21 fonctions Win32 réécrites (console, mémoire, temps, `MessageBoxA`). Deux .exe de démonstration, compilés avec le compilateur Windows standard (MinGW).
 
@@ -28,15 +30,22 @@ de **vrais programmes Windows (.exe)**.
 |---|---|---|---|---|---|
 | ![](docs/captures/javascript.png) | ![](docs/captures/images.png) | ![](docs/captures/navigateur-https.png) | ![](docs/captures/ping.png) | ![](docs/captures/fichiers-bloc-notes.png) | ![](docs/captures/boite-exe.png) |
 
+## Le bureau (décembre 2026)
+
+- **Réglages** : thème clair ou sombre (ou automatique), couleur d'accentuation, dix fonds d'écran calculés, Dock, affichage, son, clavier, date, réseau, sécurité. Enregistrés quand BTOS est installé sur un disque.
+- **Fenêtres et navigation** : Dock au choix (clic droit), menu en grille, recherche et calcul (Ctrl + Espace), vue d'ensemble (Alt + Espace), Alt + Tab, fenêtres aimantées aux bords, widgets, calendrier, notifications, clic droit.
+- **Applications** : BTNav (onglets), Fichiers et Corbeille, Bloc-notes, Terminal, Calculatrice, Agenda, Horloge et minuteur, Images et capture d'écran, Dessin, Piano, Moniteur d'activité, quatre jeux (Mines, Serpent, Fusion, Briques).
+- **Sécurité et veille** : code de session (bloque l'écran, ne chiffre pas le disque), verrouillage automatique, écran de veille.
+
 ## Limites actuelles (à lire)
 
-- **Certificats pas encore vérifiés** : la connexion HTTPS est chiffrée, mais BTOS ne vérifie pas encore que le site
-  est bien celui qu'il prétend être (signatures RSA/ECDSA + autorités racines). Ne saisissez pas de mot de passe.
-- **Sites en TLS 1.2 uniquement** : pas encore pris en charge (la grande majorité des sites acceptent TLS 1.3).
+- **Certificats** : pas de liste de révocation. Le code de sécurité n'a pas été relu par une personne : ne saisissez pas de mot de passe.
+- **Vrai PC** : tout est vérifié dans QEMU seulement. Secure Boot à désactiver, pas de Wi-Fi ni de NVMe, installation en BIOS seulement.
+- **Sites en TLS 1.2** : pris en charge (ECDHE avec X25519 ou P-256, AES-128-GCM ou ChaCha20). Pas les serveurs qui n'acceptent que AES-256 ou une autre courbe.
 - **JavaScript partiel** : pas encore d'expressions régulières, de Promise/async réels, ni de DOM complet ; pas de CSS ni de vidéo. Les très gros sites (YouTube, réseaux sociaux) ne s'affichent donc pas encore.
 - **Jeux en ligne** : les jeux Windows ont besoin de DirectX/OpenGL, de pilotes de carte graphique et de
   centaines de fonctions Win32 qui n'existent pas encore. Le réseau et la mesure de latence sont la première brique.
-- Carte réseau prise en charge : Realtek RTL8139 (proposée par QEMU). Les cartes Intel (e1000, utilisée par VirtualBox) et les cartes récentes viendront ensuite.
+- Cartes réseau prises en charge : Realtek RTL8139 et Intel PRO/1000 (QEMU, VirtualBox). Les cartes récentes viendront ensuite.
 
 ## BTIA, l'IA locale
 
@@ -51,6 +60,27 @@ modèle installé. Pour que BTIA puisse agir sur BTOS, le modèle doit savoir ut
 `llama3.2:3b` ou `mistral` conviennent. L'IA tourne sur le processeur/la carte graphique du PC, pas dans BTOS.
 Limite : BTIA modifie les fichiers, réglages et programmes JavaScript de BTOS, mais pas le code compilé du noyau
 pendant qu'il tourne (il faudrait un compilateur dans BTOS).
+
+## YouTube dans le navigateur de BTOS (v0.9)
+
+Le navigateur affiche YouTube dans une vue dessinée par BTOS : recherche, catégories, grille de miniatures, page vidéo
+avec lecteur, description et suggestions. Les vidéos se lisent dans BTOS (le son viendra avec le pilote AC97).
+C'est **yt-dlp sur le PC** qui parle à YouTube, via une petite passerelle locale ; BTOS lit le résultat lui-même.
+
+Installation sur le PC, **une seule fois** :
+
+```bash
+sh tools/installer-pc.sh
+```
+
+Elle installe yt-dlp, fait démarrer la passerelle toute seule à chaque ouverture de session (127.0.0.1 seulement)
+et ajoute une icône **BTOS** sur le Bureau et dans le menu des applications (`--retirer` pour tout enlever).
+Ensuite : double-clic sur **BTOS**, puis sur **YouTube** (bureau ou dock de BTOS), et on tape sa recherche
+directement dans la barre YouTube.
+
+| Accueil | Page vidéo |
+|---|---|
+| ![](docs/captures/youtube-accueil.png) | ![](docs/captures/youtube-video-page.png) |
 
 ## Le vrai YouTube dans BTOS (Écran distant)
 
@@ -73,14 +103,16 @@ Sous Linux, WSL (Windows) ou macOS avec les outils suivants :
 ```bash
 # Debian / Ubuntu / WSL
 sudo apt install build-essential nasm grub-pc-bin grub-common xorriso mtools qemu-system-x86 gcc-mingw-w64-i686
+# pour que l'ISO démarre aussi en UEFI :
+sudo apt install grub-efi-amd64-bin
 
 make        # produit build/btos.iso
 make run    # lance l'ISO dans QEMU (1 Go de mémoire, réseau)
 ```
 
 L'ISO peut aussi être démarrée dans VirtualBox / VMware (type « Other 32-bit », 256 Mo de RAM)
-ou gravée sur une clé USB pour un vrai PC en mode BIOS/Legacy.
-Pour avoir Internet dans BTOS, utilisez QEMU (`make run`) : VirtualBox ne propose pas encore de carte compatible.
+ou gravée sur une clé USB pour un vrai PC (BIOS, ou UEFI 64 bits avec `grub-efi-amd64-bin`).
+Dans VirtualBox, choisissez la carte « Intel PRO/1000 MT Desktop » (pas encore essayé).
 
 ## Organisation
 
@@ -91,7 +123,18 @@ kernel/       le noyau (C + assembleur)
   drivers.c   minuterie, clavier, souris, horloge
   mem.c       allocateur mémoire
   gfx.c       moteur graphique
-  wm.c        gestionnaire de fenêtres « verre »
+  wm.c        gestionnaire de fenêtres « verre », Dock, bureau, widgets
+  surcouches.c menu, recherche, clic droit, Alt+Tab, calendrier
+  systeme.c   préférences enregistrées, thème, presse-papiers
+  fonds.c     fonds d'écran calculés
+  prefs.c     application Réglages
+  fichiers.c  application Fichiers et corbeille
+  images.c    capture d'écran et visionneuse
+  outils.c    Calculatrice et Moniteur d'activité
+  creation.c  Dessin, Horloge, Piano, sons
+  agenda.c    Agenda
+  jeux.c      les quatre jeux
+  btnav.c     interface de BTNav (le moteur de page est dans browser.c)
   apps.c      Terminal, Fichiers, Bloc-notes, À propos
   vfs.c       système de fichiers en mémoire
   pe.c        chargeur .exe + API Win32

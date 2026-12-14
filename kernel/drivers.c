@@ -1,9 +1,10 @@
 /* BTOS — pilotes de base : minuterie, clavier (AZERTY/QWERTY), souris PS/2, horloge CMOS */
 #include "kernel.h"
+#include "son_hda.h"
 
 /* ======================= minuterie (PIT) ======================= */
 volatile uint32_t ticks;
-static void timer_irq(regs_t *r) { (void)r; ticks++; }
+static void timer_irq(regs_t *r) { (void)r; ticks++; hda_tick(); }
 
 void timer_init(void) {
     uint32_t div = 1193182 / 100;
@@ -56,7 +57,7 @@ static const char qw_hi[0x58] = {
 };
 
 bool kbd_azerty = true;
-static bool shift, caps, altgr, ext, dead_circ, dead_trema;
+static bool shift, caps, altgr, alt, ctrl, ext, dead_circ, dead_trema;
 static int kbuf[64];
 static volatile int khead, ktail;
 
@@ -74,16 +75,22 @@ static int compose(int dead, int c) {
     return -1;
 }
 
-static void kbd_irq(regs_t *r) {
-    (void)r;
-    uint8_t sc = inb(0x60);
+/* traite un code de touche (« scancode » jeu 1) : clavier PS/2, ou clavier USB traduit par usb.c */
+static void kbd_scancode(uint8_t sc) {
     if (sc == 0xE0) { ext = true; return; }
     bool rel = sc & 0x80;
     sc &= 0x7F;
     if (ext) {
         ext = false;
         if (sc == 0x38) { altgr = !rel; return; }
+        if (sc == 0x1D) { ctrl = !rel; return; }
         if (rel) return;
+        if (ctrl && (sc == 0x4B || sc == 0x4D || sc == 0x48 || sc == 0x50)) {   /* Ctrl + flèche : placer la fenêtre */
+            kpush(sc == 0x4B ? KEY_PLACER_G : sc == 0x4D ? KEY_PLACER_D : sc == 0x48 ? KEY_PLACER_H : KEY_PLACER_B);
+            return;
+        }
+        if (sc == 0x30 || sc == 0x2E || sc == 0x20) { kpush(sc == 0x30 ? KEY_VOL_PLUS : sc == 0x2E ? KEY_VOL_MOINS : KEY_MUET); return; }
+        if (sc == 0x37) { kpush(KEY_CAPTURE); return; }                       /* Impr. écran */
         switch (sc) {
         case 0x48: kpush(KEY_UP); break;    case 0x50: kpush(KEY_DOWN); break;
         case 0x4B: kpush(KEY_LEFT); break;  case 0x4D: kpush(KEY_RIGHT); break;
@@ -94,7 +101,12 @@ static void kbd_irq(regs_t *r) {
         return;
     }
     if (sc == 0x2A || sc == 0x36) { shift = !rel; return; }
+    if (sc == 0x1D) { ctrl = !rel; return; }
+    if (sc == 0x38) { alt = !rel; if (rel) kpush(KEY_ALT_FIN); return; }
     if (rel) return;
+    if (alt && sc == 0x0F) { kpush(KEY_ALTTAB); return; }
+    if (ctrl && sc == 0x39) { kpush(KEY_CHERCHER); return; }
+    if (alt && sc == 0x39) { kpush(KEY_VUE); return; }
     if (sc == 0x3A) { caps = !caps; return; }
     if (sc >= 0x58) return;
 
@@ -109,6 +121,10 @@ static void kbd_irq(regs_t *r) {
         if (caps && !shift && l >= 0xE0 && !hi[sc]) c = l - 0x20;  /* é -> É avec Verr. Maj */
     }
     if (!c) return;
+    if (ctrl && !altgr) {                              /* raccourcis du navigateur */
+        int l = c | 32;
+        for (const char *t = "ktwlqcxvas"; *t; t++) if (*t == l) { kpush(KEY_CTRL + l); return; }
+    }
     if (kbd_azerty && !altgr && sc == 0x1A) {          /* touches mortes */
         if (c == '^') { dead_circ = true; return; }
         if (c == 0xA8) { dead_trema = true; return; }
@@ -122,6 +138,19 @@ static void kbd_irq(regs_t *r) {
         if (c == ' ') return;
     }
     kpush(c);
+}
+
+static void kbd_irq(regs_t *r) {
+    (void)r;
+    kbd_scancode(inb(0x60));
+}
+
+/* appelé hors interruption (clavier USB) : on bloque les interruptions le temps de traiter le code */
+void kbd_inject(uint8_t sc) {
+    uint32_t fl;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(fl));
+    kbd_scancode(sc);
+    if (fl & 0x200) __asm__ volatile("sti");
 }
 
 void kbd_init(void) {
@@ -168,6 +197,15 @@ static void mouse_irq(regs_t *r) {
     if (n != mtail) { mbuf[mhead] = e; mhead = n; }
 }
 
+/* souris USB (usb.c) : même file d'événements que la souris PS/2 */
+void mouse_inject(int dx, int dy, int dz, uint8_t buttons) {
+    uint32_t fl;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(fl));
+    int n = (mhead + 1) % 64;
+    if (n != mtail) { mbuf[mhead] = (mouse_evt_t){ dx, dy, dz, buttons & 7 }; mhead = n; }
+    if (fl & 0x200) __asm__ volatile("sti");
+}
+
 void mouse_init(void) {
     ps2_wait_w(); outb(0x64, 0xA8);
     ps2_wait_w(); outb(0x64, 0x20);
@@ -186,6 +224,11 @@ void mouse_init(void) {
     irq_install(12, mouse_irq);
 }
 
+bool mouse_voir(mouse_evt_t *e) {              /* le prochain mouvement, sans le retirer de la file */
+    if (mhead == mtail) return false;
+    *e = mbuf[mtail];
+    return true;
+}
 bool mouse_get(mouse_evt_t *e) {
     if (mhead == mtail) return false;
     *e = mbuf[mtail];

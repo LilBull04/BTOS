@@ -248,6 +248,7 @@ static void r_mouse(window_t *w, int ev, int x, int y) {
         return;
     }
     y -= BAR_H;
+    if (ev == EV_DROIT) { send_pointer(x, y, V.buttons | 4); send_pointer(x, y, V.buttons); return; }
     if (ev == EV_DOWN || ev == EV_DBLCLICK) V.buttons |= 1;
     if (ev == EV_UP) V.buttons &= ~1;
     send_pointer(x, y, V.buttons);

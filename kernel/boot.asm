@@ -94,6 +94,7 @@ isr_common:
     mov es, ax
     mov fs, ax
     mov gs, ax
+    cld                         ; le C attend des copies « vers l'avant », même si l'on interrompt un memmove
     push esp
     call isr_dispatch
     add esp, 4

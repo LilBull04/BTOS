@@ -1,12 +1,15 @@
 /* BTOS — applications intégrées : Terminal, Fichiers, Bloc-notes, À propos */
+#include "disk.h"
 #include "wm.h"
+#include "son.h"
 #include "vfs.h"
 #include "pe.h"
 #include "net.h"
 #include "js.h"
 #include "jsrun.h"
 
-#define VERSION "0.8 « BTIA »"
+#include "systeme.h"
+#include "fichiers.h"
 static const uint32_t TEXT = RGB(20, 24, 40);
 static const uint32_t ACCENT = RGB(80, 120, 255);
 
@@ -175,6 +178,27 @@ int term_read_line(window_t *w, char *buf, int max) {
     return n;
 }
 
+/* « bip » : une seconde de la (440 Hz), pour vérifier le son. */
+static void cmd_bip(window_t *w) {
+    uint32_t hz = snd_set_rate(48000);
+    if (!hz) { tprintf(w, "Pas de carte son.\n"); return; }
+    int16_t *pcm = kmalloc(hz * 4);
+    if (!pcm) return;
+    uint32_t reste = 0;                 /* position dans la période, en 1/hz */
+    for (uint32_t i = 0; i < hz; i++) {
+        /* sinus approché en entiers (Bhaskara), sur une demi-période de 32768 */
+        uint32_t phase = reste * 65536 / hz;
+        uint32_t x = phase & 0x7FFF, y = x * (0x8000 - x) >> 15;        /* 0 à 8192 */
+        int32_t v = (int32_t)(12000u * 16 * y / (5 * 8192 * 4 - 4 * y));
+        if (phase & 0x8000) v = -v;
+        pcm[2 * i] = pcm[2 * i + 1] = v;
+        reste = (reste + 440) % hz;
+    }
+    snd_push(pcm, hz);
+    kfree(pcm);
+    tprintf(w, "Bip : 440 Hz pendant 1 s à %u Hz.\n", hz);
+}
+
 static void cmd_help(window_t *w) {
     tprintf(w,
         "Commandes disponibles :\n"
@@ -184,7 +208,10 @@ static void cmd_help(window_t *w) {
         "  cat <fichier>     affiche un fichier texte (alias : type)\n"
         "  ouvrir <fichier>  ouvre un fichier ou un dossier dans son application\n"
         "  <programme.exe>   lance un programme Windows\n"
-        "  echo <texte>      affiche un texte\n"
+        "  echo <texte> [> fichier]  affiche un texte, ou l'écrit dans un fichier\n"
+        "  md <dossier>      crée un dossier ; del <nom> supprime\n"
+        "  copier <a> <b>    copie un fichier ou un dossier ; deplacer <a> <b>\n"
+        "  theme clair|sombre ; fond <nom> (violet, aurore, dunes...)\n"
         "  heure             affiche la date et l'heure\n"
         "  mem               mémoire utilisée\n"
         "  reseau            état de la connexion (alias : ipconfig)\n"
@@ -195,8 +222,11 @@ static void cmd_help(window_t *w) {
         "  ia [question]     assistant IA local (fenêtre, ou réponse ici)\n"
         "  ver               version de BTOS\n"
         "  clavier azerty|qwerty   change la disposition du clavier\n"
+        "  ecran [LxH]       taille de l'écran (ex : ecran 1280x720)\n"
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
+        "  disque            où est enregistré C:\\ ; « disque installer » ouvre l'installateur\n"
+        "  usb [ejecter]     ouvre la clé USB dans C:\\USB (FAT32 ou exFAT), ou la libère\n"
         "  redemarrer, eteindre\n");
 }
 
@@ -233,7 +263,52 @@ static void term_exec(window_t *w, char *line) {
     if (!stricmp(line, "aide") || !stricmp(line, "help") || !strcmp(line, "?")) cmd_help(w);
     else if (!stricmp(line, "effacer") || !stricmp(line, "cls") || !stricmp(line, "clear")) { t->n = 0; term_newline(t); }
     else if (!stricmp(line, "ver")) tprintf(w, "BTOS version %s — noyau 32 bits écrit de zéro.\n", VERSION);
-    else if (!stricmp(line, "echo")) tprintf(w, "%s\n", arg);
+    else if (!stricmp(line, "echo")) {
+        char *gt = arg; while (*gt && *gt != '>') gt++;    /* echo texte > fichier */
+        if (!*gt) gt = 0;
+        if (!gt) tprintf(w, "%s\n", arg);
+        else {
+            char *e = gt; while (e > arg && e[-1] == ' ') e--;
+            *e = 0; gt++; while (*gt == ' ') gt++;
+            path_resolve(t->cwd, gt, path, sizeof path);
+            char txt[300]; int n = snprintf(txt, sizeof txt, "%s\n", arg);
+            if (!*gt || !vfs_write(path, txt, n)) tprintf(w, "Impossible d'écrire %s\n", gt);
+        }
+    }
+    else if (!stricmp(line, "md") || !stricmp(line, "mkdir")) {
+        path_resolve(t->cwd, arg, path, sizeof path);
+        if (!*arg || !vfs_mkdir(path)) tprintf(w, "Impossible de créer %s\n", arg);
+    }
+    else if (!stricmp(line, "del") || !stricmp(line, "rm")) {
+        path_resolve(t->cwd, arg, path, sizeof path);
+        if (!*arg || !strnicmp(path, "/Systeme", 8)) tprintf(w, "Refusé : %s\n", arg);
+        else if (!wm_confirm("Supprimer", "Supprimer définitivement ce fichier ou ce dossier ?")) tprintf(w, "Annulé.\n");
+        else if (!vfs_remove(path)) tprintf(w, "Introuvable : %s\n", arg);
+    }
+    else if (!stricmp(line, "copier") || !stricmp(line, "cp") || !stricmp(line, "deplacer") || !stricmp(line, "mv")) {
+        char *dest = arg;
+        while (*dest && *dest != ' ') dest++;
+        if (*dest) { *dest++ = 0; while (*dest == ' ') dest++; }
+        char de[160], vers[160];
+        path_resolve(t->cwd, arg, de, sizeof de);
+        path_resolve(t->cwd, dest, vers, sizeof vers);
+        vfs_file_t *f = *dest ? vfs_find(vers) : 0;
+        if (f && f->is_dir) { char d[160]; snprintf(d, sizeof d, "%s/%s", strcmp(vers, "/") ? vers : "", vfs_basename(de)); strncpy(vers, d, sizeof vers); }
+        bool deplace = !stricmp(line, "deplacer") || !stricmp(line, "mv");
+        if (!*arg || !*dest) tprintf(w, "Usage : %s <source> <destination>\n", line);
+        else if (!vfs_find(de)) tprintf(w, "Introuvable : %s\n", arg);
+        else if (vfs_find(vers)) tprintf(w, "Existe déjà : %s\n", vers);
+        else if (deplace && (!strnicmp(de, "/Systeme", 8) || !strcmp(de, "/"))) tprintf(w, "Refusé : %s\n", arg);
+        else if (!copier_vers(de, vers)) tprintf(w, "Copie impossible.\n");
+        else if (deplace) vfs_remove(de);
+    }
+    else if (!stricmp(line, "theme") || !stricmp(line, "thème")) {
+        if (!stricmp(arg, "sombre") || !stricmp(arg, "clair")) { P.sombre = !stricmp(arg, "sombre"); prefs_enregistrer(); }
+        else tprintf(w, "Usage : theme clair|sombre\n");
+    }
+    else if (!stricmp(line, "fond")) {
+        if (!*arg || !wm_set_theme(arg)) tprintf(w, "Fonds : %s\n", wm_theme_list());
+    }
     else if (!stricmp(line, "mem")) tprintf(w, "Mémoire : %u Ko utilisés sur %u Ko\n", heap_used() / 1024, heap_total() / 1024);
     else if (!stricmp(line, "heure") || !stricmp(line, "date")) {
         rtc_time_t r; rtc_read(&r);
@@ -318,6 +393,19 @@ static void term_exec(window_t *w, char *line) {
         }
     }
     else if (!stricmp(line, "web")) app_browser(*arg ? arg : 0);
+    else if (!stricmp(line, "ecran") || !stricmp(line, "écran")) {
+        int ew = 0, eh = 0; const char *c = arg;
+        while (*c >= '0' && *c <= '9') ew = ew * 10 + *c++ - '0';
+        while (*c == 'x' || *c == 'X' || *c == ' ' || *c == '*') c++;
+        while (*c >= '0' && *c <= '9') eh = eh * 10 + *c++ - '0';
+        if (!*arg) {
+            tprintf(w, "Écran : %d x %d. Tailles proposées :", screen.w, screen.h);
+            for (int i = 0; screen_modes[i][0]; i++) tprintf(w, " %dx%d", screen_modes[i][0], screen_modes[i][1]);
+            tprintf(w, "\n%s", gfx_can_set_mode() ? "Exemple : ecran 1280x720\n" : "Cette carte graphique ne permet pas de changer la taille.\n");
+        } else if (!ew || !eh) tprintf(w, "Taille invalide (exemple : ecran 1280x720)\n");
+        else if (wm_set_resolution(ew, eh)) tprintf(w, "Écran : %d x %d\n", screen.w, screen.h);
+        else tprintf(w, "Impossible de passer en %d x %d sur cette machine.\n", ew, eh);
+    }
     else if (!stricmp(line, "distant")) app_remote(*arg ? arg : 0);
     else if (!stricmp(line, "ia")) {
         if (!*arg) app_ai();
@@ -340,6 +428,21 @@ static void term_exec(window_t *w, char *line) {
             t->cur = 7;
         }
     }
+    else if (!stricmp(line, "disque") && !stricmp(arg, "installer")) app_installer();
+    else if (!stricmp(line, "usb")) {
+        char msg[300];
+        if (!stricmp(arg, "ejecter") || !stricmp(arg, "éjecter")) usb_eject(msg, sizeof msg);
+        else { tprintf(w, "Recherche des clés USB...\n"); usb_mount(msg, sizeof msg); }
+        tprintf(w, "%s\n", msg);
+        wm_notify(msg);
+    }
+    else if (!stricmp(line, "disque")) {
+        tprintf(w, "%s\n", storage_info());
+        for (int i = 0; i < disk_count(); i++) tprintf(w, "  disque %d : %s, %u Mo (%s)\n", i, disk_get(i)->model, (uint32_t)(disk_get(i)->sectors / 2048),
+                                        disk_get(i)->kind == DISK_AHCI ? "SATA" : disk_get(i)->kind == DISK_USB ? "clé USB" : "IDE");
+        if (!disk_count()) tprintf(w, "  aucun disque IDE ou SATA détecté\n");
+    }
+    else if (!stricmp(line, "bip")) cmd_bip(w);
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();
     else {
@@ -353,12 +456,83 @@ static void term_exec(window_t *w, char *line) {
     }
 }
 
+#define NHIST 16
+static char term_hist[NHIST][256];                 /* commun à tous les terminaux */
+static int term_nhist, term_pos;
+
+static void term_rappeler(term_t *t, int sens) {
+    if (!term_nhist) return;
+    term_pos += sens;
+    if (term_pos < 0) term_pos = 0;
+    if (term_pos >= term_nhist) { term_pos = term_nhist; t->ilen = 0; t->input[0] = 0; return; }
+    strncpy(t->input, term_hist[term_pos], sizeof t->input - 1);
+    t->input[sizeof t->input - 1] = 0;
+    t->ilen = strlen(t->input);
+}
+
+static void term_memoriser(const char *l) {
+    if (!*l || (term_nhist && !strcmp(term_hist[term_nhist - 1], l))) { term_pos = term_nhist; return; }
+    if (term_nhist == NHIST) { memmove(term_hist[0], term_hist[1], (NHIST - 1) * 256); term_nhist--; }
+    strncpy(term_hist[term_nhist], l, 255);
+    term_hist[term_nhist++][255] = 0;
+    term_pos = term_nhist;
+}
+
+static void term_completer(term_t *t) {
+    int d = t->ilen;
+    while (d > 0 && t->input[d - 1] != ' ') d--;
+    const char *mot = t->input + d;
+    int lm = strlen(mot);
+    static const char *const commandes[] = { "aide", "cat", "cd", "clavier", "copier", "del", "deplacer", "disque", "echo",
+        "ecran", "effacer", "eteindre", "fond", "fuseau", "heure", "ls", "md", "mem", "ouvrir", "ping", "redemarrer",
+        "reseau", "theme", "usb", "ver", "web" };
+    char commun[200] = "";
+    int n = 0;
+    bool dossier = false;
+    /* le premier mot peut être une commande ; les suivants sont des fichiers */
+    char dir[160]; strncpy(dir, t->cwd, sizeof dir - 1); dir[sizeof dir - 1] = 0;
+    int base = 0;
+    for (int i = 0; i < lm; i++) if (mot[i] == '/' || mot[i] == '\\') base = i + 1;
+    if (base) { char p[160]; memcpy(p, mot, base); p[base] = 0; path_resolve(t->cwd, p, dir, sizeof dir); }
+    const char *debut = mot + base;
+    int ld = strlen(debut);
+    int total = (d == 0 ? (int)(sizeof commandes / sizeof *commandes) : 0) + vfs_count();
+    for (int i = 0; i < total; i++) {
+        const char *nom;
+        bool rep = false;
+        if (d == 0 && i < (int)(sizeof commandes / sizeof *commandes)) nom = commandes[i];
+        else {
+            vfs_file_t *f = vfs_get(d == 0 ? i - (int)(sizeof commandes / sizeof *commandes) : i);
+            if (!vfs_in_dir(f->name, dir)) continue;
+            nom = vfs_basename(f->name);
+            rep = f->is_dir;
+        }
+        if (strnicmp(nom, debut, ld)) continue;
+        if (!n++) { strncpy(commun, nom, sizeof commun - 1); dossier = rep; }
+        else { int k = 0; while (commun[k] && nom[k] && (commun[k] | 32) == (nom[k] | 32)) k++; commun[k] = 0; }
+    }
+    if (!n || (int)strlen(commun) < ld) return;
+    int pos = d + base;
+    for (int i = 0; commun[i] && pos < (int)sizeof t->input - 3; i++) t->input[pos++] = commun[i];
+    if (n == 1 && pos < (int)sizeof t->input - 2) t->input[pos++] = dossier ? '/' : ' ';
+    t->input[pos] = 0;
+    t->ilen = pos;
+}
+
 static void term_key(window_t *w, int k) {
     term_t *t = w->data;
+    if (k == '\t') { term_completer(t); return; }
+    if (k == KEY_UP || k == KEY_DOWN) { term_rappeler(t, k == KEY_UP ? -1 : 1); return; }
+    if (k == KEY_CTRL + 'v') {
+        for (const char *p = presse_texte(); *p && *p != '\n' && t->ilen < (int)sizeof t->input - 3;) t->input[t->ilen++] = *p++;
+        t->input[t->ilen] = 0;
+        return;
+    }
     if (k == '\b') { if (t->ilen) { t->ilen = utf8_prev(t->input, t->ilen); t->input[t->ilen] = 0; } return; }
     if (k == '\n') {
         char line[256];
         strcpy(line, t->input);
+        term_memoriser(line);
         uint8_t c = t->cur; t->cur = 15;
         term_write(w, t->input, t->ilen);
         t->cur = c;
@@ -416,122 +590,65 @@ window_t *app_terminal(void) {
     return w;
 }
 
-/* ================================================================ Fichiers */
-typedef struct { char dir[128]; int sel; } files_t;
-#define CELL_W 104
-#define CELL_H 100
-
-static int file_icon(vfs_file_t *f) {
-    if (f->is_dir) return ICON_FOLDER;
-    if (ends_with(f->name, ".exe")) return ICON_EXE;
-    if (ends_with(f->name, ".txt") || ends_with(f->name, ".md") || ends_with(f->name, ".ini")) return ICON_TEXT;
-    return ICON_FILE;
-}
-
-/* liste les entrées du dossier courant dans out[] ; renvoie leur nombre */
-static int files_list(files_t *fs, vfs_file_t **out, int max) {
-    int n = 0;
-    for (int pass = 0; pass < 2; pass++)                      /* dossiers d'abord */
-        for (int i = 0; i < vfs_count() && n < max; i++) {
-            vfs_file_t *f = vfs_get(i);
-            if (f->is_dir == (pass == 0) && vfs_in_dir(f->name, fs->dir)) out[n++] = f;
-        }
-    return n;
-}
-
-static rect_t files_cell(rect_t c, int i) {
-    int cols = (c.w - 24) / CELL_W; if (cols < 1) cols = 1;
-    return (rect_t){ 12 + (i % cols) * CELL_W, 64 + (i / cols) * CELL_H, CELL_W - 6, CELL_H - 6 };
-}
-
-static void files_paint(window_t *w, surface_t *s, rect_t c) {
-    files_t *fs = w->data;
-    /* barre d'outils */
-    fill_round(s, c.x, c.y, c.w, 46, 10, RGBA(255, 255, 255, 120));
-    button(s, (rect_t){ c.x + 8, c.y + 7, 40, 32 }, "<", false);
-    fill_round(s, c.x + 56, c.y + 7, c.w - 64, 32, 9, RGBA(255, 255, 255, 190));
-    char p[160]; snprintf(p, sizeof p, "C:%s", fs->dir);
-    for (char *q = p; *q; q++) if (*q == '/') *q = '\\';
-    draw_text(s, font_ui, c.x + 68, c.y + 7 + (32 - font_ui->height) / 2, p, TEXT);
-    /* contenu */
-    fill_round(s, c.x, c.y + 54, c.w, c.h - 54, 10, RGBA(255, 255, 255, 95));
-    vfs_file_t *items[64];
-    int n = files_list(fs, items, 64);
-    for (int i = 0; i < n; i++) {
-        rect_t r = files_cell(c, i);
-        r.x += c.x; r.y += c.y;
-        if (i == fs->sel) fill_round(s, r.x, r.y, r.w, r.h, 10, RGBA(80, 120, 255, 70));
-        draw_icon(s, file_icon(items[i]), r.x + (r.w - 48) / 2, r.y + 8, 48);
-        const char *name = vfs_basename(items[i]->name);
-        char shortn[40]; strncpy(shortn, name, 15);
-        if (strlen(name) > 14) strcpy(shortn + 12, "...");
-        draw_text_center(s, font_ui, (rect_t){ r.x, r.y + 62, r.w, 22 }, shortn, TEXT);
-    }
-    char st[48]; snprintf(st, sizeof st, "%d élément%s", n, n > 1 ? "s" : "");
-    draw_text(s, font_ui, c.x + 14, c.y + c.h - font_ui->height - 8, st, RGBA(20, 24, 40, 160));
-}
-
-static void files_go(window_t *w, const char *dir) {
-    files_t *fs = w->data;
-    strncpy(fs->dir, dir, sizeof fs->dir);
-    fs->sel = -1;
-    snprintf(w->title, sizeof w->title, "Fichiers — %s", strcmp(dir, "/") ? vfs_basename(dir) : "Ordinateur");
-}
-
-static void files_up(window_t *w) {
-    files_t *fs = w->data;
-    char p[128]; path_resolve(fs->dir, "..", p, sizeof p);
-    files_go(w, p);
-}
-
-static void files_mouse(window_t *w, int ev, int x, int y) {
-    files_t *fs = w->data;
-    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
-    rect_t c = wm_client(w);
-    if (in_r((rect_t){ 8, 7, 40, 32 }, x, y)) { files_up(w); return; }
-    vfs_file_t *items[64];
-    int n = files_list(fs, items, 64);
-    fs->sel = -1;
-    for (int i = 0; i < n; i++)
-        if (in_r(files_cell(c, i), x, y)) {
-            fs->sel = i;
-            if (ev == EV_DBLCLICK) {
-                if (items[i]->is_dir) files_go(w, items[i]->name);
-                else open_path(items[i]->name, 0);
-            }
-            return;
-        }
-}
-
-static void files_key(window_t *w, int k) {
-    files_t *fs = w->data;
-    vfs_file_t *items[64];
-    int n = files_list(fs, items, 64);
-    if (k == '\b') files_up(w);
-    else if (k == KEY_RIGHT || k == KEY_DOWN) fs->sel = fs->sel + 1 < n ? fs->sel + 1 : n - 1;
-    else if (k == KEY_LEFT || k == KEY_UP) fs->sel = fs->sel > 0 ? fs->sel - 1 : 0;
-    else if (k == '\n' && fs->sel >= 0 && fs->sel < n) {
-        if (items[fs->sel]->is_dir) files_go(w, items[fs->sel]->name);
-        else open_path(items[fs->sel]->name, 0);
-    }
-}
-
-window_t *app_files(const char *dir) {
-    window_t *w = wm_open("Fichiers", ICON_FILES, 640, 440);
-    w->data = kcalloc(sizeof(files_t));
-    w->paint = files_paint; w->mouse = files_mouse; w->key = files_key;
-    files_go(w, dir);
-    return w;
-}
-
 /* ================================================================ Bloc-notes */
 #define NOTE_MAX 16384
 typedef struct { char path[128]; char *buf; int len, cur; bool modified; } notes_t;
 
 static rect_t notes_save_btn(rect_t c) { return (rect_t){ c.w - 128, 7, 120, 32 }; }
 
+/* liste des notes à gauche (masquée si la fenêtre est étroite) */
+#define NOTES_MAX_LISTE 24
+static int notes_marge(rect_t c) { return c.w >= 500 ? 172 : 0; }
+static int notes_liste(const char **out) {
+    int n = 0;
+    for (int i = 0; i < vfs_count() && n < NOTES_MAX_LISTE; i++) {
+        vfs_file_t *f = vfs_get(i);
+        if (!f->is_dir && vfs_in_dir(f->name, "/Documents") && (ends_with(f->name, ".txt") || ends_with(f->name, ".md"))) out[n++] = f->name;
+    }
+    return n;
+}
+static rect_t notes_ligne(int i) { return (rect_t){ 6, 48 + i * 28, 160, 26 }; }
+
+static void notes_charger(window_t *w, const char *path) {
+    notes_t *n = w->data;
+    n->len = n->cur = 0; n->modified = false;
+    n->path[0] = 0;
+    strcpy(w->title, "Bloc-notes");
+    if (!path) return;
+    vfs_file_t *f = vfs_find(path);
+    strncpy(n->path, path, sizeof n->path - 1);
+    if (f) {
+        /* convertit les octets Latin-1 isolés en UTF-8 */
+        for (uint32_t i = 0; i < f->size && n->len < NOTE_MAX - 4; ) {
+            const char *p = (const char *)f->data + i;
+            int ch = utf8_next(&p);
+            i = (const uint8_t *)p - f->data;
+            if (ch == '\r') continue;
+            n->len += utf8_put(n->buf + n->len, ch > 255 ? '?' : ch);
+        }
+    }
+    snprintf(w->title, sizeof w->title, "Bloc-notes - %s", vfs_basename(n->path));
+}
+
 static void notes_paint(window_t *w, surface_t *s, rect_t c) {
     notes_t *n = w->data;
+    int marge = notes_marge(c);
+    if (marge) {
+        fill_round(s, c.x, c.y, marge - 8, c.h, 10, RGBA(255, 255, 255, 120));
+        rect_t plus = { c.x + 6, c.y + 7, marge - 20, 32 };
+        button(s, plus, "+ Nouvelle note", false);
+        static const char *noms[NOTES_MAX_LISTE];
+        int nn = notes_liste(noms);
+        surface_t g = *s; set_clip(&g, (rect_t){ c.x, c.y, marge - 14, c.h });
+        for (int i = 0; i < nn; i++) {
+            rect_t r = notes_ligne(i); r.x += c.x; r.y += c.y;
+            if (r.y + r.h > c.y + c.h - 4) break;
+            bool ici = !stricmp(noms[i], n->path);
+            if (ici) fill_round(&g, r.x, r.y, r.w - 8, r.h, 8, ACCENT);
+            draw_text(&g, font_ui, r.x + 10, r.y + (r.h - font_ui->height) / 2, vfs_basename(noms[i]), ici ? RGB(255, 255, 255) : TEXT);
+        }
+        c.x += marge; c.w -= marge;
+    }
     fill_round(s, c.x, c.y, c.w, 46, 10, RGBA(255, 255, 255, 120));
     char t[160];
     snprintf(t, sizeof t, "%s%s", n->path[0] ? vfs_basename(n->path) : "Sans titre", n->modified ? " •" : "");
@@ -587,6 +704,30 @@ static void notes_save(window_t *w) {
 
 static void notes_key(window_t *w, int k) {
     notes_t *n = w->data;
+    if (k == KEY_CTRL + 's') { notes_save(w); return; }
+    if (k == KEY_CTRL + 'c' || k == KEY_CTRL + 'x') {          /* la ligne du curseur */
+        int d = n->cur, f = n->cur;
+        while (d > 0 && n->buf[d - 1] != '\n') d--;
+        while (f < n->len && n->buf[f] != '\n') f++;
+        presse_copier(n->buf + d, f - d);
+        if (k == KEY_CTRL + 'x') {
+            if (f < n->len) f++;
+            memmove(n->buf + d, n->buf + f, n->len - f);
+            n->len -= f - d; n->cur = d; n->modified = true;
+        }
+        return;
+    }
+    if (k == KEY_CTRL + 'a') { presse_copier(n->buf, n->len); wm_notify("Toute la note est copiée."); return; }
+    if (k == KEY_CTRL + 'v') {
+        const char *p = presse_texte();
+        int l = strlen(p);
+        if (l && n->len + l < NOTE_MAX - 4) {
+            memmove(n->buf + n->cur + l, n->buf + n->cur, n->len - n->cur);
+            memcpy(n->buf + n->cur, p, l);
+            n->len += l; n->cur += l; n->modified = true;
+        }
+        return;
+    }
     if (k == KEY_LEFT) n->cur = utf8_prev(n->buf, n->cur);
     else if (k == KEY_RIGHT) { if (n->cur < n->len) { const char *p = n->buf + n->cur; utf8_next(&p); n->cur = p - n->buf; } }
     else if (k == KEY_HOME) { while (n->cur > 0 && n->buf[n->cur - 1] != '\n') n->cur--; }
@@ -611,29 +752,41 @@ static void notes_key(window_t *w, int k) {
 }
 
 static void notes_mouse(window_t *w, int ev, int x, int y) {
-    if (ev == EV_DOWN && in_r(notes_save_btn(wm_client(w)), x, y)) notes_save(w);
+    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
+    notes_t *n = w->data;
+    rect_t c = wm_client(w);
+    int marge = notes_marge(c);
+    if (marge && x < marge) {
+        static const char *noms[NOTES_MAX_LISTE];
+        int nn = notes_liste(noms), choix = -1;
+        for (int i = 0; i < nn; i++) if (in_r(notes_ligne(i), x, y)) choix = i;
+        bool nouvelle = in_r((rect_t){ 6, 7, marge - 20, 32 }, x, y);
+        if (choix < 0 && !nouvelle) return;
+        char cible[128] = "";
+        if (choix >= 0) strncpy(cible, noms[choix], sizeof cible - 1);
+        if (n->modified && n->len) notes_save(w);             /* rien ne se perd en changeant de note */
+        notes_charger(w, choix >= 0 ? cible : 0);
+        wm_dirty();
+        return;
+    }
+    c.w -= marge;
+    if (in_r(notes_save_btn(c), x - marge, y)) notes_save(w);
+}
+
+static void notes_fermer(window_t *w) {
+    notes_t *n = w->data;
+    if (n->modified && n->len) notes_save(w);
+    kfree(n->buf);
+    kfree(n);
+    w->data = 0;
 }
 
 window_t *app_notes(const char *path) {
-    window_t *w = wm_open("Bloc-notes", ICON_NOTES, 600, 440);
+    window_t *w = wm_open("Bloc-notes", ICON_NOTES, 700, 440);
     notes_t *n = kcalloc(sizeof *n);
     n->buf = kcalloc(NOTE_MAX);
-    if (path) {
-        vfs_file_t *f = vfs_find(path);
-        strncpy(n->path, path, sizeof n->path);
-        if (f) {
-            /* convertit les octets Latin-1 isolés en UTF-8 */
-            for (uint32_t i = 0; i < f->size && n->len < NOTE_MAX - 4; ) {
-                const char *p = (const char *)f->data + i;
-                int ch = utf8_next(&p);
-                i = (const uint8_t *)p - f->data;
-                if (ch == '\r') continue;
-                n->len += utf8_put(n->buf + n->len, ch > 255 ? '?' : ch);
-            }
-        }
-        snprintf(w->title, sizeof w->title, "Bloc-notes — %s", vfs_basename(path));
-    }
-    w->data = n; w->paint = notes_paint; w->key = notes_key; w->mouse = notes_mouse;
+    w->data = n; w->paint = notes_paint; w->key = notes_key; w->mouse = notes_mouse; w->on_close = notes_fermer;
+    notes_charger(w, path);
     return w;
 }
 
@@ -663,12 +816,71 @@ window_t *app_about(void) {
     return w;
 }
 
+/* ================================================================ taille de l'écran */
+const int screen_modes[][2] = {
+    { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 },
+    { 1360, 768 }, { 1440, 900 }, { 1600, 900 }, { 1680, 1050 }, { 1920, 1080 }, { 0, 0 }
+};
+#define NMODES 10
+
+static rect_t mode_btn(rect_t c, int i) {
+    int bw = (c.w - 60) / 2;
+    return (rect_t){ c.x + 20 + (i % 2) * (bw + 20), c.y + 70 + (i / 2) * 46, bw, 36 };
+}
+
+static void screen_paint(window_t *w, surface_t *s, rect_t c) {
+    (void)w;
+    fill_round(s, c.x, c.y, c.w, c.h, 10, RGBA(255, 255, 255, 150));
+    char t[80];
+    snprintf(t, sizeof t, "Taille actuelle : %d × %d", screen.w, screen.h);
+    draw_text(s, font_bold, c.x + 20, c.y + 22, t, TEXT);
+    if (!gfx_can_set_mode()) {
+        draw_text(s, font_ui, c.x + 20, c.y + 60, "La carte graphique de cet ordinateur ne permet pas", TEXT);
+        draw_text(s, font_ui, c.x + 20, c.y + 80, "encore de changer la taille (possible dans QEMU", TEXT);
+        draw_text(s, font_ui, c.x + 20, c.y + 100, "et VirtualBox).", TEXT);
+        return;
+    }
+    for (int i = 0; i < NMODES; i++) {
+        rect_t r = mode_btn(c, i);
+        bool cur = screen_modes[i][0] == screen.w && screen_modes[i][1] == screen.h;
+        fill_round(s, r.x, r.y, r.w, r.h, 10, cur ? RGB(80, 120, 255) : RGBA(255, 255, 255, 190));
+        snprintf(t, sizeof t, "%d × %d", screen_modes[i][0], screen_modes[i][1]);
+        draw_text_center(s, font_ui, r, t, cur ? RGB(255, 255, 255) : TEXT);
+    }
+}
+
+static void screen_mouse(window_t *w, int ev, int x, int y) {
+    if (ev != EV_DOWN || !gfx_can_set_mode()) return;
+    rect_t c = wm_client(w); c.x = c.y = 0;
+    for (int i = 0; i < NMODES; i++) {
+        rect_t r = mode_btn(c, i);
+        if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
+        if (!wm_set_resolution(screen_modes[i][0], screen_modes[i][1]))
+            wm_notify("Cette taille n'est pas possible sur cette machine.");
+        wm_dirty();
+        return;
+    }
+}
+
+window_t *app_screen(void) {
+    window_t *w = wm_open("Taille de l'écran", ICON_SCREEN, 420, 366);
+    w->paint = screen_paint; w->mouse = screen_mouse;
+    w->resizable = false;
+    return w;
+}
+
 /* ================================================================ ouverture d'un fichier */
 void open_path(const char *path, window_t *console) {
     vfs_file_t *f = vfs_find(path);
     if (!strcmp(path, "/") || (f && f->is_dir)) { app_files(path); return; }
     if (!f) { wm_message_box("Fichier introuvable", path); return; }
     if (ends_with(path, ".exe")) { pe_run(path, console); return; }
+    if (est_image(path)) { app_visionneuse(path); return; }
+    if (ends_with(path, ".html") || ends_with(path, ".htm")) {
+        char u[200]; snprintf(u, sizeof u, "fichier:%s", path);
+        app_browser(u);
+        return;
+    }
     app_notes(path);
 }
 
