@@ -58,6 +58,7 @@ void kbd_inject(uint8_t scancode);          /* clavier USB : code « jeu 1 » (0
 typedef struct { int dx, dy, dz; uint8_t buttons; } mouse_evt_t;
 void mouse_init(void);
 bool mouse_get(mouse_evt_t *e);
+bool mouse_voir(mouse_evt_t *e);
 void mouse_inject(int dx, int dy, int dz, uint8_t buttons);   /* souris USB */
 
 typedef struct { int sec, min, hour, day, month, year; } rtc_time_t;

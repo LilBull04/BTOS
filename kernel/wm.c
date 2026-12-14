@@ -959,6 +959,23 @@ static void move_cursor(void) {
     paint_cursor();
 }
 
+/* Pendant un long calcul (les scripts d'une page), la flèche continue de suivre la souris. Seuls les
+ * mouvements sont pris ; dès qu'un bouton ou la molette change, tout reste en attente pour après. */
+void wm_curseur_vivant(void) {
+    mouse_evt_t e;
+    bool bouge = false;
+    while (mouse_voir(&e) && e.buttons == mbtn && !e.dz && !drag_win && !resize_win && !capture_win) {
+        mouse_get(&e);
+        mx += e.dx; my += e.dy;
+        if (mx < 0) mx = 0;
+        if (my < 0) my = 0;
+        if (mx >= screen.w) mx = screen.w - 1;
+        if (my >= screen.h) my = screen.h - 1;
+        bouge = true;
+    }
+    if (bouge) { derniere_action = ticks; move_cursor(); }
+}
+
 static void paint_notif(void) {
     if (!notif[0] || (int32_t)(ticks - notif_until) > 0) { notif[0] = 0; return; }
     int l = text_width(font_ui, notif) + 44;
@@ -1355,6 +1372,11 @@ static void abimer(rect_t r, int marge) {
 static rect_t cadre(window_t *w) { return w ? (rect_t){ w->x, w->y, w->w, w->h } : (rect_t){ 0, 0, 0, 0 }; }
 #define MARGE_OMBRE 32
 
+void wm_dirty_fenetre(window_t *w) {
+    if (nvue || veille_active || anim.ouvre || anim.image || reglages_verrouille()) { dirty = true; return; }
+    abimer(cadre(w), 0);
+}
+
 static bool on_move(int x, int y) {
     if (reglages_verrouille()) return false;
     if (reglages_glisser(x, y)) return true;
@@ -1485,12 +1507,13 @@ void wm_pump(void) {
         int dock_avant = dock_pos;
         bool plein_avant = plein_devant();
         zone_connue = false;
+        bool deja = zone_a_faire;
+        rect_t avant_zone = zone;
         if (on_move(mx, my)) {
             /* une partie seulement, si rien d'autre ne bouge sur l'écran */
             if (!zone_connue || nvue || veille_active || anim.ouvre || anim.image || notif[0] || reglages_verrouille()
                 || dock_pos != dock_avant || plein_devant() != plein_avant) dirty = true;
-        } else zone_a_faire = false;
-        if (!zone_connue) zone_a_faire = false;
+        } else { zone_a_faire = deja; zone = avant_zone; }
     }
 
     int k;

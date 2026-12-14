@@ -224,6 +224,11 @@ void mouse_init(void) {
     irq_install(12, mouse_irq);
 }
 
+bool mouse_voir(mouse_evt_t *e) {              /* le prochain mouvement, sans le retirer de la file */
+    if (mhead == mtail) return false;
+    *e = mbuf[mtail];
+    return true;
+}
 bool mouse_get(mouse_evt_t *e) {
     if (mhead == mtail) return false;
     *e = mbuf[mtail];

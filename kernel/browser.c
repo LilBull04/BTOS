@@ -1395,6 +1395,7 @@ static void pc_append(page_ctx_t *p, const char *s, int n) {
     memcpy(p->out + p->olen, s, n); p->olen += n; p->out[p->olen] = 0;
 }
 static void pg_write(void *ud, const char *s, int n) { pc_append(ud, s, n); }
+static void pg_patienter(void *ud) { (void)ud; wm_curseur_vivant(); }
 static void pg_alert(void *ud, const char *m) { (void)ud; wm_message_box("Message de la page", m); }
 static void pg_print(void *ud, const char *s, int n) { (void)ud; kprintf("[js] %.*s", n, s); }
 
@@ -1469,7 +1470,7 @@ static char *run_page_scripts(window_t *w, browser_t *b, const char *html, int l
     pc->src = html; pc->len = len;
     strncpy(pc->base, b->url, sizeof pc->base - 1);
     js_host_t h; memset(&h, 0, sizeof h);
-    h.ud = pc; h.print = pg_print; h.write = pg_write; h.alert = pg_alert; h.get_html = pg_get; h.set_html = pg_set; h.requete = pg_requete;
+    h.ud = pc; h.print = pg_print; h.write = pg_write; h.alert = pg_alert; h.get_html = pg_get; h.set_html = pg_set; h.requete = pg_requete; h.patienter = pg_patienter;
     h.title = b->title;
     js_t *js = 0;
     int ok = 0, bad = 0, scripts = 0, ext = 0, scripts_vus = 0;
@@ -1636,7 +1637,7 @@ static char *youtube_page(window_t *w, browser_t *b, const char *html, int len, 
     if (!wm_alive(w)) { kfree(src); return 0; }
     page_ctx_t *pc = kcalloc(sizeof *pc);
     js_host_t h; memset(&h, 0, sizeof h);
-    h.ud = pc; h.write = pg_write; h.print = pg_print; h.alert = pg_alert;
+    h.ud = pc; h.write = pg_write; h.print = pg_print; h.alert = pg_alert; h.patienter = pg_patienter;
     js_t *js = js_new(80u << 20, &h);
     char *out = 0;
     if (!js) snprintf(err, emax, "mémoire insuffisante (lancez QEMU avec -m 512)");

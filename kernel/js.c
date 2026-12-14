@@ -1796,6 +1796,7 @@ static __attribute__((noinline)) val appeler_noeud(js_t *j, node *n, env *e, val
 }
 
 static val eval(js_t *j, node *n, env *e) {
+    if ((j->steps & 2047) == 2047 && j->host.patienter) j->host.patienter(j->host.ud);
     char repere;                                             /* une très longue expression ne doit pas crever la pile */
     if (j->coro && (uintptr_t)&repere - (uintptr_t)j->coro->pile < 12 * 1024) throw_err(j, "RangeError", "expression trop profonde (pile)");
 #ifdef JS_TEST

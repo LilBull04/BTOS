@@ -1037,7 +1037,7 @@ static void animer(void) {
     static uint32_t dernier;
     if (!R.anime || R.fond == 3 || ticks - dernier < 40) return;
     for (coque_t *c = coques; c; c = c->suivant)
-        if (c->accueil_visible && !c->w->minimized && wm_focused() == c->w) { dernier = ticks; wm_dirty(); return; }
+        if (c->accueil_visible && !c->w->minimized && wm_focused() == c->w) { dernier = ticks; wm_dirty_fenetre(c->w); return; }
 }
 
 window_t *app_browser(const char *url) {

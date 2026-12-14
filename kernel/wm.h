@@ -35,6 +35,8 @@ void wm_focus(window_t *w);
 bool wm_alive(window_t *w);
 window_t *wm_focused(void);
 void wm_dirty(void);
+void wm_curseur_vivant(void);         /* à appeler pendant un long calcul : la flèche suit la souris */
+void wm_dirty_fenetre(window_t *w);  /* seul le contenu de cette fenêtre a changé (animation) */
 rect_t wm_client(window_t *w);
 void draw_icon(surface_t *s, int type, int x, int y, int size);
 void wm_message_box(const char *title, const char *text);   /* boîte modale (bloquante) */
