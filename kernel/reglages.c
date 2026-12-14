@@ -234,7 +234,8 @@ void reglages_filtre(surface_t *s) {
     if (luminosite >= 100 && !nuit) return;
     uint32_t fr = luminosite * 256 / 100, fv = fr, fb = fr;
     if (nuit) { fv = fv * 85 / 100; fb = fb * 60 / 100; }     /* moins de bleu */
-    for (int i = 0; i < s->w * s->h; i++) {
+    for (int y = s->clip.y; y < s->clip.y + s->clip.h; y++)
+    for (int i = y * s->w + s->clip.x, fin = i + s->clip.w; i < fin; i++) {
         uint32_t c = s->px[i];
         uint32_t r = ((c >> 16) & 255) * fr >> 8;
         uint32_t v = ((c >> 8) & 255) * fv >> 8;

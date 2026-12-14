@@ -15,6 +15,9 @@ extern const font_t *font_ui, *font_bold, *font_mono, *font_big, *font_h2;
 void gfx_init(multiboot_info_t *mb);
 void gfx_present(void);           /* copie le tampon vers l'écran réel */
 void gfx_present_rect(int x, int y, int w, int h);
+void gfx_present_zone(rect_t r);  /* gfx_present limité à une zone */
+void gfx_limiter(rect_t r);       /* ne plus dessiner à l'écran en dehors de cette zone */
+void gfx_liberer(void);
 void gfx_fb_plot(int x, int y, uint32_t c);
 /* changement de résolution (carte « BGA » de QEMU / Bochs / VirtualBox) ; faux si impossible */
 bool gfx_can_set_mode(void);

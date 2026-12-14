@@ -108,6 +108,23 @@ void gfx_present(void) {
     }
 }
 
+/* comme gfx_present, pour les seules lignes d'une zone redessinée */
+void gfx_present_zone(rect_t r) {
+    if (!envoye || envoye_l != screen.w || envoye_h != screen.h) { gfx_present(); return; }
+    int x0 = r.x < 0 ? 0 : r.x, y0 = r.y < 0 ? 0 : r.y;
+    int x1 = r.x + r.w > screen.w ? screen.w : r.x + r.w, y1 = r.y + r.h > screen.h ? screen.h : r.y + r.h;
+    if (x1 <= x0 || y1 <= y0) return;
+    for (int y = y0; y < y1; y++) {
+        const uint32_t *s = screen.px + y * screen.w + x0;
+        uint32_t *a = envoye + y * screen.w + x0;
+        bool efface = y < 2160 && force[y];                      /* le curseur a été dessiné sur cette ligne */
+        if (!efface && memes_pixels(s, a, x1 - x0)) continue;
+        memcpy(a, s, (x1 - x0) * 4);
+        if (efface) { force[y] = 0; memcpy(envoye + y * screen.w, screen.px + y * screen.w, screen.w * 4); ligne_vers_ecran(y); }
+        else gfx_present_rect(x0, y, x1 - x0, 1);
+    }
+}
+
 /* recopie une zone du tampon vers l'écran (sert à effacer l'ancien curseur sans tout redessiner) */
 void gfx_present_rect(int x, int y, int w, int h) {
     if (x < 0) { w += x; x = 0; }
@@ -141,12 +158,24 @@ surface_t *surface_new(int w, int h) {
 
 void surface_free(surface_t *s) { if (s) { kfree(s->px); kfree(s); } }
 
+/* Quand une seule partie de l'écran change, on pose une limite : tout ce qui est dessiné à côté est ignoré. */
+static rect_t limite;
+static bool limitee;
+
 void set_clip(surface_t *s, rect_t r) {
     int x0 = r.x < 0 ? 0 : r.x, y0 = r.y < 0 ? 0 : r.y;
     int x1 = r.x + r.w > s->w ? s->w : r.x + r.w, y1 = r.y + r.h > s->h ? s->h : r.y + r.h;
+    if (limitee && s->px == screen.px) {
+        if (x0 < limite.x) x0 = limite.x;
+        if (y0 < limite.y) y0 = limite.y;
+        if (x1 > limite.x + limite.w) x1 = limite.x + limite.w;
+        if (y1 > limite.y + limite.h) y1 = limite.y + limite.h;
+    }
     s->clip = (rect_t){ x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0 };
 }
-void reset_clip(surface_t *s) { s->clip = (rect_t){ 0, 0, s->w, s->h }; }
+void reset_clip(surface_t *s) { set_clip(s, (rect_t){ 0, 0, s->w, s->h }); }
+void gfx_limiter(rect_t r) { limitee = false; set_clip(&screen, r); limite = screen.clip; limitee = true; }
+void gfx_liberer(void) { limitee = false; reset_clip(&screen); }
 
 /* Apparence sombre des applications dessinées en clair : les surfaces pâles deviennent foncées,
  * le texte et les traits foncés deviennent clairs ; les couleurs vives ne bougent pas. */

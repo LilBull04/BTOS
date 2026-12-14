@@ -190,23 +190,45 @@ static void formes(int ch) {
     case ':': arc(5, 6, .2f, .2f, 0, 360); arc(5, 13, .2f, .2f, 0, 360); break;
     }
 }
-static void chiffre(surface_t *s, int x, int y, int h, int ch, uint32_t col) {
+/* la forme d'un chiffre (transparence de chaque point) demande beaucoup de calcul : on la garde */
+#define NB_FORMES 32
+static struct { int ch, h, l, t; uint8_t *a; uint32_t age; } gardes[NB_FORMES];
+static uint32_t garde_horloge;
+static int forme_gardee(int ch, int h) {
+    int libre = 0;
+    for (int i = 0; i < NB_FORMES; i++) {
+        if (gardes[i].a && gardes[i].ch == ch && gardes[i].h == h) { gardes[i].age = ++garde_horloge; return i; }
+        if (gardes[i].age < gardes[libre].age) libre = i;
+    }
     formes(ch);
     float u = h / 18.0f, ep = h / 13.0f;
+    int l = (int)(10 * u) + 6, t = h + 6;
+    uint8_t *m = kmalloc(l * t);
     for (int j = -3; j < h + 3; j++)
         for (int i = -3; i < (int)(10 * u) + 3; i++) {
             float px = (i + .5f) / u, py = (j + .5f) / u, mieux = 1e9f;
             for (int k = 0; k < ntraits; k++) {
                 float ax = trait[k][0].x, ay = trait[k][0].y, bx = trait[k][1].x - ax, by = trait[k][1].y - ay;
-                float l = bx * bx + by * by, t = l > 0 ? ((px - ax) * bx + (py - ay) * by) / l : 0;
-                t = t < 0 ? 0 : t > 1 ? 1 : t;
-                float dx = px - ax - t * bx, dy = py - ay - t * by, d = dx * dx + dy * dy;
+                float lg = bx * bx + by * by, q = lg > 0 ? ((px - ax) * bx + (py - ay) * by) / lg : 0;
+                q = q < 0 ? 0 : q > 1 ? 1 : q;
+                float dx = px - ax - q * bx, dy = py - ay - q * by, d = dx * dx + dy * dy;
                 if (d < mieux) mieux = d;
             }
             float cov = ep / 2 - racine(mieux) * u + .5f;
-            if (cov <= 0) continue;
             if (cov > 1) cov = 1;
-            fill_rect(s, x + i, y + j, 1, 1, (col & 0xFFFFFF) | ((uint32_t)(cov * 255) << 24));
+            m[(j + 3) * l + i + 3] = cov <= 0 ? 0 : (uint8_t)(int)(cov * 255);
+        }
+    if (gardes[libre].a) kfree(gardes[libre].a);
+    gardes[libre].ch = ch; gardes[libre].h = h; gardes[libre].l = l; gardes[libre].t = t; gardes[libre].a = m;
+    gardes[libre].age = ++garde_horloge;
+    return libre;
+}
+static void chiffre(surface_t *s, int x, int y, int h, int ch, uint32_t col) {
+    int g = forme_gardee(ch, h);
+    for (int j = 0; j < gardes[g].t; j++)
+        for (int i = 0; i < gardes[g].l; i++) {
+            int a = gardes[g].a[j * gardes[g].l + i];
+            if (a) fill_rect(s, x + i - 3, y + j - 3, 1, 1, (col & 0xFFFFFF) | ((uint32_t)a << 24));
         }
 }
 static void horloge(surface_t *s, int cx, int y, int h, const char *t, uint32_t col) {
@@ -221,6 +243,16 @@ static void horloge(surface_t *s, int cx, int y, int h, const char *t, uint32_t 
 /* le logo, réduit à la largeur voulue (moyenne des pixels) */
 static void logo(surface_t *s, int x, int y, int w) {
     int h = w * BTNAV_LOGO_H / BTNAV_LOGO_W;
+    static uint32_t *reduit;
+    static int largeur, theme;
+    if (reduit && largeur == w && theme == P.sombre) {
+        for (int j = 0; j < h; j++)
+            for (int i = 0; i < w; i++) if (reduit[j * w + i] >> 24) fill_rect(s, x + i, y + j, 1, 1, reduit[j * w + i]);
+        return;
+    }
+    if (reduit) kfree(reduit);
+    reduit = kcalloc(w * h * 4);
+    largeur = w; theme = P.sombre;
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++) {
             int x0 = i * BTNAV_LOGO_W / w, x1 = (i + 1) * BTNAV_LOGO_W / w, y0 = j * BTNAV_LOGO_H / h, y1 = (j + 1) * BTNAV_LOGO_H / h;
@@ -236,7 +268,8 @@ static void logo(surface_t *s, int x, int y, int w) {
             if (!a) continue;
             unsigned cr = r / a, cg = g / a, cb = b / a;
             if (!P.sombre) { cr = cr * 3 / 5; cg = cg * 7 / 10; cb = cb * 9 / 10; }   /* plus soutenu sur fond clair */
-            fill_rect(s, x + i, y + j, 1, 1, RGBA(cr, cg, cb, a / n));
+            reduit[j * w + i] = RGBA(cr, cg, cb, a / n);
+            fill_rect(s, x + i, y + j, 1, 1, reduit[j * w + i]);
         }
 }
 

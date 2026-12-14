@@ -803,7 +803,9 @@ void wm_date_longue(char *out, int n) {
 }
 
 static void paint_desktop(void) {
-    memcpy(screen.px, wall->px, screen.w * screen.h * 4);
+    rect_t k = screen.clip;
+    if (k.w == screen.w && k.h == screen.h) memcpy(screen.px, wall->px, screen.w * screen.h * 4);
+    else for (int y = k.y; y < k.y + k.h; y++) memcpy(screen.px + y * screen.w + k.x, wall->px + y * screen.w + k.x, k.w * 4);
     for (int i = 0; P.icones && i < NDESK; i++) {
         rect_t r = desk_rect(i);
         if (sel_desk == i || hover_desk == i)
@@ -1338,6 +1340,21 @@ static void on_droit(int x, int y) {
     sur_droit(x, y);
 }
 
+/* Zone abîmée par le pointeur. Elle n'est utilisée que si rien d'autre n'a changé (sinon tout est redessiné). */
+static rect_t zone;
+static bool zone_a_faire, zone_connue;
+static void abimer(rect_t r, int marge) {
+    if (r.w <= 0 || r.h <= 0) return;
+    r = (rect_t){ r.x - marge, r.y - marge, r.w + 2 * marge, r.h + 2 * marge };
+    if (!zone_a_faire) { zone = r; zone_a_faire = true; return; }
+    int x1 = zone.x + zone.w > r.x + r.w ? zone.x + zone.w : r.x + r.w, y1 = zone.y + zone.h > r.y + r.h ? zone.y + zone.h : r.y + r.h;
+    if (r.x < zone.x) zone.x = r.x;
+    if (r.y < zone.y) zone.y = r.y;
+    zone.w = x1 - zone.x; zone.h = y1 - zone.y;
+}
+static rect_t cadre(window_t *w) { return w ? (rect_t){ w->x, w->y, w->w, w->h } : (rect_t){ 0, 0, 0, 0 }; }
+#define MARGE_OMBRE 32
+
 static bool on_move(int x, int y) {
     if (reglages_verrouille()) return false;
     if (reglages_glisser(x, y)) return true;
@@ -1357,16 +1374,23 @@ static bool on_move(int x, int y) {
             if ((x - drag_dx - drag_win->x) * (x - drag_dx - drag_win->x) + (y - drag_dy - drag_win->y) * (y - drag_dy - drag_win->y) < 64) return false;
             drag_win->maximized = false; drag_win->w = drag_win->sw; drag_win->h = drag_win->sh; drag_dx = drag_win->w / 2;
         }
+        int aimant_avant = aimant;
+        rect_t avant = cadre(drag_win);
         aimant = P.aimant && drag_win->resizable && !drag_win->dialog ? aimant_en(x, y) : 0;
         drag_win->x = x - drag_dx;
         drag_win->y = y - drag_dy;
         if (drag_win->y < 0) drag_win->y = 0;
         if (drag_win->y > screen.h - 90) drag_win->y = screen.h - 90;
+        if (!aimant && !aimant_avant && !drag_win->maximized && avant.w == drag_win->w && avant.h == drag_win->h) {
+            abimer(avant, MARGE_OMBRE);
+            abimer(cadre(drag_win), MARGE_OMBRE);
+            zone_connue = true;
+        }
         return true;
     }
     if (resize_win) {
         int dx = x - drag_dx, dy = y - drag_dy;
-        rect_t a = avant_taille;
+        rect_t a = avant_taille, avant = cadre(resize_win);
         if (bords & 2) resize_win->w = a.w + dx < 260 ? 260 : a.w + dx;
         if (bords & 4) resize_win->h = a.h + dy < 160 ? 160 : a.h + dy;
         if (bords & 1) {                                     /* le bord droit reste en place */
@@ -1374,12 +1398,16 @@ static bool on_move(int x, int y) {
             resize_win->x = a.x + a.w - nl;
             resize_win->w = nl;
         }
+        abimer(avant, MARGE_OMBRE);
+        abimer(cadre(resize_win), MARGE_OMBRE);
+        zone_connue = true;
         return true;
     }
     bool changed = false;
     if (capture_win && (mbtn & 1) && capture_win->mouse) {
         rect_t c = wm_client(capture_win);
         capture_win->mouse(capture_win, EV_MOVE, x - c.x, y - c.y);
+        abimer(cadre(capture_win), MARGE_OMBRE);
         changed = true;
     }
     /* survol */
@@ -1400,8 +1428,15 @@ static bool on_move(int x, int y) {
     hover_desk = -1;
     if (!hover_win && P.icones && !sur_ouverte()) for (int i = 0; i < NDESK; i++) if (in(desk_rect(i), x, y)) hover_desk = i;
     if (hover_win && hover_win->hover) { rect_t c = wm_client(hover_win); if (hover_win->hover(hover_win, x - c.x, y - c.y)) changed = true; }
-    return changed || (ow != hover_win && (ob >= 0 || hover_btn_win_id >= 0)) || ob != hover_btn_win_id
+    bool res = changed || (ow != hover_win && (ob >= 0 || hover_btn_win_id >= 0)) || ob != hover_btn_win_id
         || od != hover_dock || ok != hover_desk || sur_change;
+    if (res) {                                               /* seulement ce qui a réagi */
+        if (changed || ob != hover_btn_win_id || (ow != hover_win && ob >= 0)) { abimer(cadre(ow), MARGE_OMBRE); abimer(cadre(hover_win), MARGE_OMBRE); }
+        if (od != hover_dock || loupe_ici || loupe_avant) abimer(dock_rect(), 90);
+        if (ok != hover_desk) { if (ok >= 0) abimer(desk_rect(ok), 14); if (hover_desk >= 0) abimer(desk_rect(hover_desk), 14); }
+        zone_connue = !sur_ouverte() && !sur_change && !loupe_avant;
+    }
+    return res;
 }
 
 static void on_up(int x, int y) {
@@ -1446,7 +1481,17 @@ void wm_pump(void) {
             if (w && w->scroll) { w->scroll(w, e.dz); dirty = true; }
         }
     }
-    if (moved && on_move(mx, my)) dirty = true;
+    if (moved) {
+        int dock_avant = dock_pos;
+        bool plein_avant = plein_devant();
+        zone_connue = false;
+        if (on_move(mx, my)) {
+            /* une partie seulement, si rien d'autre ne bouge sur l'écran */
+            if (!zone_connue || nvue || veille_active || anim.ouvre || anim.image || notif[0] || reglages_verrouille()
+                || dock_pos != dock_avant || plein_devant() != plein_avant) dirty = true;
+        } else zone_a_faire = false;
+        if (!zone_connue) zone_a_faire = false;
+    }
 
     int k;
     while ((k = kbd_get()) >= 0) {
@@ -1526,8 +1571,22 @@ void wm_pump(void) {
     if (notif[0] && (int32_t)(ticks - notif_until) > 0) dirty = true;
 
     dock_animer();
+#ifdef BANC
+    {
+        static int complets, partiels; static uint32_t dit;
+        if (dirty) complets++; else if (zone_a_faire) partiels++;
+        if (ticks - dit > 200) { dit = ticks; if (complets || partiels) kprintf("BANC redessins : %d complets, %d partiels (zone %dx%d)\n", complets, partiels, zone.w, zone.h); complets = partiels = 0; }
+    }
+#endif
     if (dirty) redraw();
-    else if (moved) move_cursor();
+    else if (zone_a_faire && !anim.ouvre && !anim.image && !capture_demandee) {
+        gfx_limiter(zone);
+        composer(0);
+        gfx_liberer();
+        gfx_present_zone(zone);
+        paint_cursor();
+    } else if (moved) move_cursor();
+    zone_a_faire = false;
     uint32_t avant = ticks;
     __asm__ volatile("sti; hlt");
     repos += ticks - avant;                  /* battements d'horloge passés à attendre */
@@ -1576,8 +1635,32 @@ static void banc(void) {
     anim.ouvre = 0;
     for (int i = 0; i < 12; i++) wm_pump();
     BANC_PART("une fenetre", paint_window(focused));
+    {
+        window_t *f = focused;
+        int x = f->x, y = f->y, W = f->w, H = f->h, R = WIN_RADIUS;
+        BANC_PART(".ombre", shadow(&screen, x, y, W, H, R, 22, 70));
+        BANC_PART(".verre", blit_round_from(&screen, wall_blur, x, y, W, H, R));
+        BANC_PART(".teinte", fill_round(&screen, x, y, W, H, R, RGBA(255, 255, 255, 120)));
+        BANC_PART(".traits", { stroke_round(&screen, x, y, W, H, R, RGBA(255, 255, 255, 170)); stroke_round(&screen, x - 1, y - 1, W + 2, H + 2, R + 1, RGBA(0, 0, 0, 40)); });
+        BANC_PART(".contenu", if (f->paint) f->paint(f, &screen, wm_client(f)));
+        reset_clip(&screen);
+    }
     banc_images("trois fenetres", 0);
     banc_images("fenetre deplacee", focused);
+    {   /* le même déplacement avec le redessin partiel */
+        int n = 0;
+        uint32_t t0 = ticks;
+        while (ticks - t0 < 300) {
+            zone_a_faire = false;
+            abimer((rect_t){ focused->x, focused->y, focused->w, focused->h }, MARGE_OMBRE);
+            focused->x += (n & 16) ? -3 : 3;
+            abimer((rect_t){ focused->x, focused->y, focused->w, focused->h }, MARGE_OMBRE);
+            gfx_limiter(zone); composer(0); gfx_liberer(); gfx_present_zone(zone);
+            n++;
+        }
+        zone_a_faire = false;
+        kprintf("BANC fenetre deplacee, redessin partiel : %d ms par image\n", n ? (int)(ticks - t0) * 10 / n : 0);
+    }
     uint32_t *z = kmalloc(4u << 20);
     int n = 0;
     uint32_t t0 = ticks;
