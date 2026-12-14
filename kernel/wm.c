@@ -131,11 +131,66 @@ static void icon_base(surface_t *s, int x, int y, int sz, uint32_t top, uint32_t
 }
 
 static void icone_dessin(surface_t *s, int type, int x, int y, int sz);
+/* Dessiner une icône forme par forme coûte cher (coins lissés, traits). On la dessine une fois sur noir puis
+ * une fois sur blanc : la différence donne sa transparence. Ensuite, il n'y a plus qu'à la recopier. */
+#define ICONES_GARDEES 96
+#define ICONE_MAX 96
+typedef struct { int type, sz; uint32_t *px; uint32_t age; } icone_t;      /* px : couleurs prémultipliées + alpha */
+static icone_t icones[ICONES_GARDEES];
+static uint32_t icone_horloge;
+
+static icone_t *icone_preparer(int type, int sz) {
+    icone_t *libre = &icones[0];
+    for (int i = 0; i < ICONES_GARDEES; i++) {
+        icone_t *c = &icones[i];
+        if (c->px && c->type == type && c->sz == sz) { c->age = ++icone_horloge; return c; }
+        if (c->age < libre->age) libre = c;
+    }
+    int m = sz / 8 + 2, t = sz + 2 * m;
+    surface_t *noir = surface_new(t, t), *blanc = surface_new(t, t);
+    for (int i = 0; i < t * t; i++) { noir->px[i] = 0xFF000000u; blanc->px[i] = 0xFFFFFFFFu; }
+    icone_dessin(noir, type, m, m, sz);
+    icone_dessin(blanc, type, m, m, sz);
+    for (int i = 0; i < t * t; i++) {
+        int a = 255 - ((int)((blanc->px[i] >> 8) & 255) - (int)((noir->px[i] >> 8) & 255));
+        a = a < 3 ? 0 : a > 252 ? 255 : a;
+        noir->px[i] = (noir->px[i] & 0xFFFFFF) | ((uint32_t)a << 24);
+    }
+    if (libre->px) kfree(libre->px);
+    libre->type = type; libre->sz = sz; libre->px = noir->px; libre->age = ++icone_horloge;
+    noir->px = 0;
+    kfree(noir);
+    surface_free(blanc);
+    return libre;
+}
+
 void draw_icon(surface_t *s, int type, int x, int y, int sz) {
-    int n = s->nuit;
-    s->nuit = 0;
-    icone_dessin(s, type, x, y, sz);
-    s->nuit = n;
+    if (sz <= 0 || sz > ICONE_MAX) {                        /* les très grandes (rares) sont dessinées directement */
+        int n = s->nuit;
+        s->nuit = 0;
+        icone_dessin(s, type, x, y, sz);
+        s->nuit = n;
+        return;
+    }
+    icone_t *c = icone_preparer(type, sz);
+    int m = sz / 8 + 2, t = sz + 2 * m;
+    rect_t k = s->clip;
+    int ox = x - m, oy = y - m;
+    int x0 = k.x > ox ? k.x - ox : 0, y0 = k.y > oy ? k.y - oy : 0;
+    int x1 = k.x + k.w < ox + t ? k.x + k.w - ox : t, y1 = k.y + k.h < oy + t ? k.y + k.h - oy : t;
+    for (int j = y0; j < y1; j++) {
+        const uint32_t *src = c->px + j * t + x0;
+        uint32_t *d = s->px + (oy + j) * s->w + ox + x0;
+        for (int i = x0; i < x1; i++, src++, d++) {
+            uint32_t p = *src, a = p >> 24;
+            if (a == 255) *d = p;
+            else if (a) {
+                uint32_t inv = 255 - a, v = *d;
+                uint32_t rb = (((v & 0xFF00FF) * inv) >> 8) & 0xFF00FF, g = (((v & 0x00FF00) * inv) >> 8) & 0x00FF00;
+                *d = 0xFF000000u | ((rb + g) + (p & 0xFFFFFF));
+            }
+        }
+    }
 }
 static void icone_dessin(surface_t *s, int type, int x, int y, int sz) {
     int u = sz;                         /* unité */
@@ -1492,7 +1547,50 @@ void wm_init(void) {
     mx = screen.w / 2; my = screen.h / 2;
 }
 
+#ifdef BANC
+/* banc d'essai (make EXTRA=-DBANC) : temps de dessin, écrit sur le port série */
+static void banc_images(const char *nom, window_t *bouge) {
+    int n = 0;
+    uint32_t t0 = ticks;
+    while (ticks - t0 < 300) {                       /* trois secondes */
+        if (bouge) bouge->x += (n & 16) ? -3 : 3;
+        composer(0);
+        gfx_present();
+        n++;
+    }
+    kprintf("BANC %s : %d images en 3 s, soit %d ms par image\n", nom, n, n ? (int)(ticks - t0) * 10 / n : 0);
+}
+#define BANC_PART(nom, code) do { int n = 0; uint32_t t0 = ticks; while (ticks - t0 < 100) { code; n++; } \
+    kprintf("BANC   %s : %d.%d ms\n", nom, 1000 / n, 10000 / n % 10); } while (0)
+static void banc(void) {
+    for (int i = 0; i < 40; i++) wm_pump();
+    banc_images("bureau", 0);
+    BANC_PART("fond et icones", paint_desktop());
+    BANC_PART("widgets", paint_widgets());
+    BANC_PART("dock", paint_dock());
+    BANC_PART("pastille", reglages_dessiner(&screen, wall_blur));
+    BANC_PART("envoi sans changement", gfx_present());
+    wm_lancer("app:terminal");
+    wm_lancer("app:files");
+    wm_lancer("app:browser");
+    anim.ouvre = 0;
+    for (int i = 0; i < 12; i++) wm_pump();
+    BANC_PART("une fenetre", paint_window(focused));
+    banc_images("trois fenetres", 0);
+    banc_images("fenetre deplacee", focused);
+    uint32_t *z = kmalloc(4u << 20);
+    int n = 0;
+    uint32_t t0 = ticks;
+    while (ticks - t0 < 100) { memset(z, n, 4u << 20); n++; }
+    kprintf("BANC memoire : %d Mo effaces par seconde\n", n * 4);
+    kfree(z);
+    kprintf("BANC fini\n");
+}
+#endif
 void wm_run(void) {
+#ifdef BANC
+    banc();
+#endif
     for (;;) wm_pump();
 }
 

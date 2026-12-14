@@ -7,7 +7,7 @@ CC      := gcc
 AS      := nasm
 WINCC   := i686-w64-mingw32-gcc
 CFLAGS  := -m32 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -nostdlib \
-           -mno-sse -mno-mmx -O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11 -Ikernel
+           -mno-sse -mno-mmx -O2 -Wall -Wextra -Wno-unused-parameter -std=gnu11 -Ikernel $(EXTRA)
 LDFLAGS := -m elf_i386 -T kernel/linker.ld -nostdlib
 WINFLAGS:= -O2 -nostdlib -e _start@0 -Wl,--dynamicbase -fno-builtin
 

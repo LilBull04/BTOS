@@ -73,6 +73,12 @@ static uint8_t force[2160];              /* lignes à renvoyer : le curseur y a 
 
 static void gfx_oublier(void) { envoye_l = 0; }        /* nouvelle résolution : tout renvoyer */
 
+static inline bool memes_pixels(const uint32_t *a, const uint32_t *b, uint32_t n) {
+    bool egal;
+    __asm__ volatile("cld; repe cmpsl" : "=@ccz"(egal), "+S"(a), "+D"(b), "+c"(n) :: "memory");
+    return egal;
+}
+
 static void ligne_vers_ecran(int y) {
     const uint32_t *s = screen.px + y * screen.w;
     if (fb_bpp == 32) memcpy(fb + y * fb_pitch, s, screen.w * 4);
@@ -94,9 +100,7 @@ void gfx_present(void) {
         const uint32_t *s = screen.px + y * screen.w;
         if (envoye) {
             uint32_t *a = envoye + y * screen.w;
-            int x = 0;
-            while (x < screen.w && s[x] == a[x]) x++;
-            if (x == screen.w && !tout && !(y < 2160 && force[y])) continue;
+            if (!tout && !(y < 2160 && force[y]) && memes_pixels(s, a, screen.w)) continue;
             memcpy(a, s, screen.w * 4);
         }
         if (y < 2160) force[y] = 0;
@@ -129,6 +133,7 @@ void gfx_fb_plot(int x, int y, uint32_t c) {
 surface_t *surface_new(int w, int h) {
     surface_t *s = kmalloc(sizeof *s);
     s->w = w; s->h = h;
+    s->nuit = 0;                               /* sinon un reste de mémoire assombrissait le dessin */
     s->px = kcalloc(w * h * 4);
     reset_clip(s);
     return s;
@@ -201,7 +206,10 @@ static float fsqrt(float v) { float r; __asm__("fsqrt" : "=t"(r) : "0"(v)); retu
 
 /* couverture (0..255) d'un pixel dans un coin arrondi de rayon r */
 static int corner_cov(float dx, float dy, float r) {
-    float d = fsqrt(dx * dx + dy * dy);
+    float d2 = dx * dx + dy * dy, dedans = r - 0.5f, dehors = r + 0.5f;
+    if (dedans > 0 && d2 <= dedans * dedans) return 255;
+    if (d2 >= dehors * dehors) return 0;
+    float d = fsqrt(d2);
     float c = r - d + 0.5f;
     if (c <= 0) return 0;
     if (c >= 1) return 255;
@@ -246,7 +254,9 @@ void stroke_round(surface_t *s, int x, int y, int w, int h, int r, uint32_t c) {
     for (int j = 0; j < r; j++)
         for (int i = 0; i < r; i++) {
             float dx = r - (i + 0.5f), dy = r - (j + 0.5f);
-            float d = fsqrt(dx * dx + dy * dy);
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= (r + 0.5f) * (r + 0.5f) || (r > 1 && d2 <= (r - 1.5f) * (r - 1.5f))) continue;   /* hors du trait */
+            float d = fsqrt(d2);
             float cov = 1.0f - __builtin_fabsf(d - (r - 0.5f));
             if (cov <= 0) continue;
             int aa = (int)(cov * a);
@@ -405,16 +415,16 @@ void draw_text(surface_t *s, const font_t *f, int x, int y, const char *str, uin
         const glyph_t *g = glyph(f, utf8_next(&str));
         const uint8_t *bm = f->data + g->off;
         int gx = x + g->x0;
-        for (int j = 0; j < f->height; j++) {
-            int ty = y + j;
-            if (ty < k.y || ty >= k.y + k.h) continue;
-            for (int i = 0; i < g->w; i++) {
-                int a = bm[j * g->w + i];
+        int i0 = k.x > gx ? k.x - gx : 0, i1 = k.x + k.w - gx < g->w ? k.x + k.w - gx : g->w;
+        int j0 = k.y > y ? k.y - y : 0, j1 = k.y + k.h - y < f->height ? k.y + k.h - y : f->height;
+        for (int j = j0; j < j1; j++) {
+            const uint8_t *ligne = bm + j * g->w;
+            uint32_t *p = s->px + (y + j) * s->w + gx;
+            for (int i = i0; i < i1; i++) {
+                int a = ligne[i];
                 if (!a) continue;
-                int tx = gx + i;
-                if (tx < k.x || tx >= k.x + k.w) continue;
-                uint32_t *p = &s->px[ty * s->w + tx];
-                *p = blend(*p, c, a * ca / 255);
+                if (ca != 255) a = a * ca / 255;
+                p[i] = a >= 255 ? c | 0xFF000000u : blend(p[i], c, a);
             }
         }
         x += g->adv;
